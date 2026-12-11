@@ -1503,20 +1503,21 @@ static void takeScreenshots (const juce::File& root, const juce::File& outDir)
     se->setSize (SwellKeysEditor::designWidth, SwellKeysEditor::designHeight);
     se->refreshNow();
     pumpMessages (300);
-    snapshot (*ed, outDir.getChildFile ("main-library.png"));
-    snapshot (*ed, outDir.getChildFile ("fx-main-off.png"));   // effects area, both effects off (the default)
+    snapshot (*ed, outDir.getChildFile ("main-library.png"));   // preset as loaded: light reverb + delay on (the default)
+    snapshot (*ed, outDir.getChildFile ("fx-main-on.png"));     // effects on: delay synced (division + ms), reverb Hall
 
-    // Effects on: delay synced (division + the ms it runs at), reverb Hall.
-    setReal (p, params::id::dlyOn, 1.0f);
-    setReal (p, params::id::revOn, 1.0f);
+    // Effects area, both effects switched off.
+    setReal (p, params::id::dlyOn, 0.0f);
+    setReal (p, params::id::revOn, 0.0f);
     se->getEffectsPanel().refresh();
     pumpMessages (200);
-    snapshot (*ed, outDir.getChildFile ("fx-main-on.png"));
+    snapshot (*ed, outDir.getChildFile ("fx-main-off.png"));
     // Delay free time, Stereo; reverb Plate, HQ, reverb only.
     setReal (p, params::id::dlySync, 0.0f);
     setReal (p, params::id::dlyMode, 1.0f);
     setReal (p, params::id::revAlgo, 2.0f);
     setReal (p, params::id::revHQ, 1.0f);
+    setReal (p, params::id::revOn, 1.0f);
     setReal (p, params::id::dlyOn, 0.0f);
     se->getEffectsPanel().refresh();
     pumpMessages (200);
