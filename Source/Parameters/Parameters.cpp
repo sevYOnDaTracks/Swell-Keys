@@ -55,8 +55,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
         AudioParameterIntAttributes().withStringFromValueFunction ([] (int v, int) { return String (v) + " st"; })));
     layout.add (std::make_unique<AudioParameterFloat> (pid (id::velocitySens), "Velocity Sensitivity", NormalisableRange<float> (0.0f, 100.0f, 0.1f), 85.0f,
         AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v)) + " %"; })));
-    // ---- Effects (version hint 2). Off by default: an instrument keeps its own character unless a preset or the
-    // player switches them on. The other defaults are what sounds right the moment an effect is switched on.
+    // ---- Effects (version hint 2). On by default, at a light setting (params::defaults): every preset that does not store
+    // its own effect settings (instrument presets, library presets without them, user presets saved before the effects
+    // existed) applies these defaults, so an instrument never sounds flat and dry. A preset that stores them keeps its
+    // own values (off included). A project saved before the effects existed restores them off (setStateInformation).
+    // Measured levels: Documentation/TEST_REPORT.md and the "light effects" tests.
     auto number = [] (const String& t) { return t.retainCharacters ("0123456789.,-").replaceCharacter (',', '.').getFloatValue(); };
     auto percent = AudioParameterFloatAttributes().withLabel ("%")
                        .withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v)) + " %"; })
@@ -76,34 +79,35 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
 
     StringArray algos;
     for (int i = 0; i < fx::kReverbAlgorithmCount; ++i) algos.add (fx::reverbAlgorithmName (i));
-    layout.add (std::make_unique<AudioParameterBool> (fxid (id::revOn), "Reverb On", false));
-    layout.add (std::make_unique<AudioParameterChoice> (fxid (id::revAlgo), "Reverb Algorithm", algos, 1));
-    layout.add (std::make_unique<AudioParameterFloat> (fxid (id::revMix), "Reverb Mix", NormalisableRange<float> (0.0f, 100.0f, 0.1f), 25.0f, percent));
-    layout.add (std::make_unique<AudioParameterFloat> (fxid (id::revLength), "Reverb Length", skewed (0.3f, 12.0f, 2.2f, 0.0f), 2.2f, timeAttr));
-    layout.add (std::make_unique<AudioParameterFloat> (fxid (id::revTone), "Reverb Tone", NormalisableRange<float> (0.0f, 100.0f, 0.1f), 65.0f, percent));
-    layout.add (std::make_unique<AudioParameterFloat> (fxid (id::revPredelay), "Reverb Pre-delay", skewed (0.0f, fx::ReverbEngine::kMaxPredelayMs, 40.0f, 0.1f), 20.0f, ms));
-    layout.add (std::make_unique<AudioParameterFloat> (fxid (id::revSize), "Reverb Size", NormalisableRange<float> (0.0f, 100.0f, 0.1f), 60.0f, percent));
-    layout.add (std::make_unique<AudioParameterFloat> (fxid (id::revDamping), "Reverb Damping", NormalisableRange<float> (0.0f, 100.0f, 0.1f), 50.0f, percent));
-    layout.add (std::make_unique<AudioParameterFloat> (fxid (id::revWidth), "Reverb Width", NormalisableRange<float> (0.0f, 150.0f, 0.1f), 100.0f, percent));
-    layout.add (std::make_unique<AudioParameterBool> (fxid (id::revHQ), "Reverb HQ", false));
+    layout.add (std::make_unique<AudioParameterBool> (fxid (id::revOn), "Reverb On", defaults::revOn));
+    layout.add (std::make_unique<AudioParameterChoice> (fxid (id::revAlgo), "Reverb Algorithm", algos, defaults::revAlgo));
+    layout.add (std::make_unique<AudioParameterFloat> (fxid (id::revMix), "Reverb Mix", NormalisableRange<float> (0.0f, 100.0f, 0.1f), defaults::revMix, percent));
+    layout.add (std::make_unique<AudioParameterFloat> (fxid (id::revLength), "Reverb Length", skewed (0.3f, 12.0f, 2.2f, 0.0f), defaults::revLength, timeAttr));
+    layout.add (std::make_unique<AudioParameterFloat> (fxid (id::revTone), "Reverb Tone", NormalisableRange<float> (0.0f, 100.0f, 0.1f), defaults::revTone, percent));
+    layout.add (std::make_unique<AudioParameterFloat> (fxid (id::revPredelay), "Reverb Pre-delay", skewed (0.0f, fx::ReverbEngine::kMaxPredelayMs, 40.0f, 0.1f), defaults::revPredelay, ms));
+    layout.add (std::make_unique<AudioParameterFloat> (fxid (id::revSize), "Reverb Size", NormalisableRange<float> (0.0f, 100.0f, 0.1f), defaults::revSize, percent));
+    layout.add (std::make_unique<AudioParameterFloat> (fxid (id::revDamping), "Reverb Damping", NormalisableRange<float> (0.0f, 100.0f, 0.1f), defaults::revDamping, percent));
+    layout.add (std::make_unique<AudioParameterFloat> (fxid (id::revWidth), "Reverb Width", NormalisableRange<float> (0.0f, 150.0f, 0.1f), defaults::revWidth, percent));
+    layout.add (std::make_unique<AudioParameterBool> (fxid (id::revHQ), "Reverb HQ", defaults::revHQ));
 
     StringArray divisions;
-    int dottedEighth = 0;
+    int defaultDivision = 0;
     for (int i = 0; i < (int) fx::kDivisions.size(); ++i)
     {
         divisions.add (fx::kDivisions[(size_t) i].name);
-        if (String (fx::kDivisions[(size_t) i].name) == "1/8D") dottedEighth = i;
+        if (String (fx::kDivisions[(size_t) i].name) == defaults::dlyDivision) defaultDivision = i;
     }
-    layout.add (std::make_unique<AudioParameterBool> (fxid (id::dlyOn), "Delay On", false));
-    layout.add (std::make_unique<AudioParameterBool> (fxid (id::dlySync), "Delay Sync", true));
-    layout.add (std::make_unique<AudioParameterFloat> (fxid (id::dlyTimeMs), "Delay Time", skewed (1.0f, 2000.0f, 300.0f, 0.1f), 375.0f, ms));
-    layout.add (std::make_unique<AudioParameterChoice> (fxid (id::dlyDivision), "Delay Division", divisions, dottedEighth));
-    layout.add (std::make_unique<AudioParameterFloat> (fxid (id::dlyFeedback), "Delay Feedback", NormalisableRange<float> (0.0f, fx::kMaxFeedback * 100.0f, 0.1f), 30.0f, percent));
-    layout.add (std::make_unique<AudioParameterFloat> (fxid (id::dlyMix), "Delay Mix", NormalisableRange<float> (0.0f, 100.0f, 0.1f), 20.0f, percent));
-    layout.add (std::make_unique<AudioParameterFloat> (fxid (id::dlyLowCut), "Delay Low Cut", skewed (20.0f, 2000.0f, 200.0f, 0.1f), 150.0f, hz));
-    layout.add (std::make_unique<AudioParameterFloat> (fxid (id::dlyHighCut), "Delay High Cut", skewed (1000.0f, 20000.0f, 5000.0f, 1.0f), 6000.0f, hz));
-    layout.add (std::make_unique<AudioParameterChoice> (fxid (id::dlyMode), "Delay Mode", StringArray { "Mono", "Stereo", "Ping-Pong" }, 2));
-    layout.add (std::make_unique<AudioParameterFloat> (fxid (id::dlyWidth), "Delay Width", NormalisableRange<float> (0.0f, 100.0f, 0.1f), 100.0f, percent));
+    jassert (String (fx::kDivisions[(size_t) defaultDivision].name) == defaults::dlyDivision);
+    layout.add (std::make_unique<AudioParameterBool> (fxid (id::dlyOn), "Delay On", defaults::dlyOn));
+    layout.add (std::make_unique<AudioParameterBool> (fxid (id::dlySync), "Delay Sync", defaults::dlySync));
+    layout.add (std::make_unique<AudioParameterFloat> (fxid (id::dlyTimeMs), "Delay Time", skewed (1.0f, 2000.0f, 300.0f, 0.1f), defaults::dlyTimeMs, ms));
+    layout.add (std::make_unique<AudioParameterChoice> (fxid (id::dlyDivision), "Delay Division", divisions, defaultDivision));
+    layout.add (std::make_unique<AudioParameterFloat> (fxid (id::dlyFeedback), "Delay Feedback", NormalisableRange<float> (0.0f, fx::kMaxFeedback * 100.0f, 0.1f), defaults::dlyFeedback, percent));
+    layout.add (std::make_unique<AudioParameterFloat> (fxid (id::dlyMix), "Delay Mix", NormalisableRange<float> (0.0f, 100.0f, 0.1f), defaults::dlyMix, percent));
+    layout.add (std::make_unique<AudioParameterFloat> (fxid (id::dlyLowCut), "Delay Low Cut", skewed (20.0f, 2000.0f, 200.0f, 0.1f), defaults::dlyLowCut, hz));
+    layout.add (std::make_unique<AudioParameterFloat> (fxid (id::dlyHighCut), "Delay High Cut", skewed (1000.0f, 20000.0f, 5000.0f, 1.0f), defaults::dlyHighCut, hz));
+    layout.add (std::make_unique<AudioParameterChoice> (fxid (id::dlyMode), "Delay Mode", StringArray { "Mono", "Stereo", "Ping-Pong" }, defaults::dlyMode));
+    layout.add (std::make_unique<AudioParameterFloat> (fxid (id::dlyWidth), "Delay Width", NormalisableRange<float> (0.0f, 100.0f, 0.1f), defaults::dlyWidth, percent));
     return layout;
 }
 }

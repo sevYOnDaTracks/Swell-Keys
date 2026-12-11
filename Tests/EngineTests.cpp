@@ -794,6 +794,11 @@ static void testProcessor (const juce::File& root, bool quick)
         // Switching from a playing instrument to a missing one: new notes are silent (not the old instrument).
         loadInto (p, pianoId, 48000, 256);
         renderProcessor (p, { { 0, juce::MidiMessage::allSoundOff (1) } }, 4800, 256);
+        // The instrument's silence is checked: the effects (on by default) are switched off and left to sleep, so the
+        // reverb / delay tail of the earlier notes is not mistaken for the previous instrument playing.
+        p.apvts.getParameter (params::id::revOn)->setValueNotifyingHost (0.0f);
+        p.apvts.getParameter (params::id::dlyOn)->setValueNotifyingHost (0.0f);
+        for (int i = 0; i < 100 && (p.isReverbRunning() || p.isDelayRunning()); ++i) renderProcessor (p, {}, 48000, 256);
         p.selectInstrument ("Nowhere/Gone");
         waitFor ([&] { return ! p.isLoading(); }, 10000);
         auto out = renderProcessor (p, { { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100) } }, 4800, 256);
@@ -1205,6 +1210,9 @@ static void testReleaseTriggerTail()
         p.setPlayConfigDetails (0, 2, 48000, 256);
         p.prepareToPlay (48000, 256);
         waitFor ([&] { return p.getLibrary().hasScanned() && ! p.getLibrary().isScanning(); }, 30000);
+        // The instrument's own tail: the effects (on by default) are switched off here (their tail: FxTests).
+        setReal (p, params::id::revOn, 0.0f);
+        setReal (p, params::id::dlyOn, 0.0f);
         const double release = realValue (p, params::id::release);
         check (loadInto (p, "Keys/Plain", 48000, 256) && std::abs (p.getTailLengthSeconds() - (release + 0.05)) < 1e-6,
                "no release samples: Release + 50 ms", juce::String (p.getTailLengthSeconds(), 3));
@@ -1402,6 +1410,13 @@ static void testPresetsInProcessor()
             auto& library = p.getLibrary();
             const auto savedOptions = library.loadOptions();
             p.loadPreset (firstKey);
+            // Streaming is compared here: the effects (on by default) would carry the previous notes' tails from one
+            // render to the next. Switched off, then silence until both sleep (cleared).
+            setReal (p, params::id::revOn, 0.0f);
+            setReal (p, params::id::dlyOn, 0.0f);
+            for (int i = 0; i < 100 && (p.isReverbRunning() || p.isDelayRunning()); ++i)
+                renderProcessor (p, {}, 48000, 256);
+            check (! p.isReverbRunning() && ! p.isDelayRunning(), "effects switched off and asleep before the streaming comparison");
             auto renderNote = [&]
             {
                 std::vector<float> r;

@@ -709,6 +709,19 @@ void SwellKeysProcessor::setStateInformation (const void* data, int size)
     stateRestored = true;   // from now on the first-run default never applies to this instance
     const int version = (int) state.getProperty ("stateFormatVersion", 1);
     const auto id = state.getProperty ("instrumentId").toString();
+    // A project saved before an effect existed has no value for its power switch: that effect restores OFF, so an
+    // existing mix keeps its sound (the default is "on", which the parameter would otherwise take). Its other
+    // parameters take their defaults, inaudible while it is off. A state that stores the switch keeps its value.
+    juce::StringArray switchedOff;
+    for (auto* sw : { params::id::revOn, params::id::dlyOn })
+        if (! state.getChildWithProperty ("id", juce::String (sw)).isValid())
+        {
+            juce::ValueTree v ("PARAM");
+            v.setProperty ("id", juce::String (sw), nullptr);
+            v.setProperty ("value", 0.0f, nullptr);
+            state.appendChild (v, nullptr);
+            switchedOff.add (sw);
+        }
     // The parameters are the project's: never replaced by the preset's values.
     apvts.replaceState (state);
 
@@ -736,6 +749,11 @@ void SwellKeysProcessor::setStateInformation (const void* data, int size)
         else { name = id; nameFromId = ! library->hasScanned(); }
         values = defaultValues();
     }
+    // The preset's values as it applied them then: the effects did not exist, so they were off (keeps "not edited"
+    // for an untouched old project, and Reset Preset does not switch them on behind the mix).
+    if (! values.empty())
+        for (auto& sw : switchedOff)
+            if (version < 2 || values.count (sw) == 0) values[sw] = 0.0f;
     {
         const juce::ScopedLock sl (uiLock);
         presetKey = key;
