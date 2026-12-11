@@ -26,10 +26,19 @@ struct LoadOptions
     // can read that far. Scaled down to fit kReverseResidentBudgetBytes (at least 1.5 s); the value used goes into
     // Instrument::reverseResidentSeconds. 0 = the normal resident part only.
     double reverseResidentSeconds = 0.0;
+    juce::int64 reverseResidentBudgetBytes = (juce::int64) 1024 * 1024 * 1024;   // = kReverseResidentBudgetBytes (tests lower it)
 };
 
 // Extra RAM a reverse-resident instrument may use over all its streamed samples.
 inline constexpr juce::int64 kReverseResidentBudgetBytes = (juce::int64) 1024 * 1024 * 1024;
+inline constexpr double kMinReverseResidentSeconds = 1.5;   // the memory guard never goes below this
+
+// Seconds a reverse-resident load of 'entry' really keeps (LoadOptions::reverseResidentSeconds scaled down so the
+// extra RAM over the samples that stream fits LoadOptions::reverseResidentBudgetBytes, at least 1.5 s).
+// 0 when opt.reverseResidentSeconds is 0. Estimated from the scanned headers (and cached onsets) before decoding.
+double reverseResidentSecondsFor (const InstrumentEntry& entry, const LoadOptions& opt);
+// Extra RAM, over the normal preload, of a reverse-resident load keeping 'seconds' (same estimate).
+juce::int64 reverseResidentExtraBytes (const InstrumentEntry& entry, const LoadOptions& opt, double seconds);
 
 struct LoadResult
 {
@@ -43,7 +52,10 @@ struct LoadResult
 // (+ a margin), 'automatic' does the same when estimateDecodedBytes(entry) > streamAboveBytes, 'off' never streams.
 // Looped samples always stay fully in RAM. A streamed sample keeps frames [0, start + preloadFrames) in RAM; its
 // analysis uses the whole file unless the entry carries a cached analysis (SampleEntry::analysis.done), in which
-// case only the resident part is read. LoadResult::analyses only lists fresh analyses.
+// case only the resident part is read. LoadResult::analyses lists fresh analyses, and cached ones completed with a
+// useful end (Sample Reverse) read from the end of the file when the index had none.
+// Reverse-resident load (opt.reverseResidentSeconds > 0): streamed samples keep
+// [0, start + max (preload, seconds x rate)) in RAM, seconds from reverseResidentSecondsFor().
 // 'cancel' is polled between files; 'progress' receives 0..1.
 LoadResult loadInstrument (const InstrumentEntry& entry, const juce::File& libraryRoot, const LoadOptions&,
                            std::function<bool()> cancel, std::atomic<float>* progress);

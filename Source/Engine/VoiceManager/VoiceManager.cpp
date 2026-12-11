@@ -22,6 +22,7 @@ int VoiceManager::streamingChannelsHeld() const noexcept
 void VoiceManager::prepare (double sampleRate)
 {
     for (auto& v : voices) { v.hardStop(); v.prepare (sampleRate); }
+    currentSemis = 0.0f;
     keyDown.fill (false);
     sustainDown = false;
     clearNoteInfo();
@@ -36,7 +37,7 @@ float VoiceManager::velocityToGain (int velocity, float sensitivity) noexcept
 {
     // Square law (about 40 dB of range at full sensitivity): matches how a keyboard player expects
     // loudness to follow touch. 127 is always 0 dB.
-    const float v = juce::jlimit (1, 127, velocity) / 127.0f;
+    const float v = (float) juce::jlimit (1, 127, velocity) / 127.0f;
     const float s = juce::jlimit (0.0f, 1.0f, sensitivity);
     const float x = (1.0f - s) + s * v;
     return x * x;
@@ -58,12 +59,14 @@ Voice* VoiceManager::allocate() noexcept
             if (v.isFree() || v.getState() == Voice::State::killing) continue;
             // released: 3..4 (quieter = better victim) > pedal-sustained: 2..3 > held: 1..2 (older = better victim)
             const float ageTerm = 1.0f - 1.0f / (1.0f + (float) (ageCounter - v.getAge()));
-            float score;
+            float score = 1.0f + ageTerm;
             switch (v.getState())
             {
                 case Voice::State::released:  score = 4.0f - juce::jmin (1.0f, v.getLevel()); break;
                 case Voice::State::sustained: score = 2.0f + ageTerm; break;
-                default:                      score = 1.0f + ageTerm; break;
+                case Voice::State::held:
+                case Voice::State::free:
+                case Voice::State::killing:   score = 1.0f + ageTerm; break;
             }
             if (victim == nullptr || score > bestScore) { victim = &v; bestScore = score; }
         }
@@ -89,7 +92,7 @@ void VoiceManager::startVoice (const Instrument* inst, int slot, int zone, int n
     s.zone = zone;
     s.noteNumber = note;
     s.playedKey = playedKey;
-    s.velocity01 = juce::jlimit (1, 127, velocity) / 127.0f;
+    s.velocity01 = (float) juce::jlimit (1, 127, velocity) / 127.0f;
     s.velocityGain = velocityToGain (velocity, settings.velocitySensitivity) * inst->levelGain
                      * (releaseTrigger ? settings.releaseTriggerGain : 1.0f);
     s.env = settings.env;
@@ -98,6 +101,7 @@ void VoiceManager::startVoice (const Instrument* inst, int slot, int zone, int n
     s.isReleaseTrigger = releaseTrigger;
     s.reverse = settings.reverse;
     if (releaseTrigger) s.reverse.mode = reverse::Mode::forward;   // release-trigger samples always play forward
+    s.semis = currentSemis;
     v->start (s);
     // A release-trigger sample plays to its end (one-shot); it is no longer tied to the key or the pedal.
     if (releaseTrigger) v->setState (Voice::State::released);
@@ -211,6 +215,7 @@ void VoiceManager::render (float* l, float* r, int n, float semisStart, float se
 {
     for (auto& v : voices)
         if (! v.isFree()) v.render (l, r, n, semisStart, semisEnd);
+    currentSemis = semisEnd;
 }
 
 int VoiceManager::activeVoiceCount() const noexcept

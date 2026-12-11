@@ -1,5 +1,7 @@
 #include "SampleAnalysis.h"
+#include "SampleDecode.h"
 #include <juce_audio_basics/juce_audio_basics.h>
+#include <juce_audio_formats/juce_audio_formats.h>
 #include <cmath>
 #include <vector>
 
@@ -49,6 +51,63 @@ float detectPitchYin (const float* x, int n, double sr, float minHz, float maxHz
     return t > 0 ? (float) (sr / t) : 0.0f;
 }
 
+float usefulEndThreshold (float peakGain) noexcept
+{
+    static const float minus60 = juce::Decibels::decibelsToGain (-60.0f);
+    static const float minus90 = juce::Decibels::decibelsToGain (-90.0f);
+    return juce::jmax (peakGain * minus60, minus90);
+}
+
+juce::int64 usefulEndPostRoll (double sampleRate) noexcept
+{
+    return (juce::int64) std::lround (0.010 * juce::jmax (1.0, sampleRate));
+}
+
+juce::int64 computeUsefulEndFromTail (juce::AudioFormatReader& reader, float peakDb, int* chunksRead)
+{
+    if (chunksRead != nullptr) *chunksRead = 0;
+    const auto total = reader.lengthInSamples;
+    if (total <= 0 || reader.numChannels == 0) return 0;
+    const int numCh = decode::channelsFor (reader);
+    const bool i16 = decode::storesInt16 (reader);
+    const float thr = usefulEndThreshold (std::isfinite (peakDb) ? juce::Decibels::decibelsToGain (peakDb, -150.0f) : 0.0f);
+    const auto postRoll = usefulEndPostRoll (reader.sampleRate);
+    constexpr int chunk = kUsefulEndChunkFrames;
+
+    // Values exactly as the RAM decode stores them (same as the analysis copy: int16 / 32768, or sanitised float).
+    juce::HeapBlock<juce::int16> s16;
+    juce::HeapBlock<int> scratch;
+    juce::AudioBuffer<float> fbuf;
+    std::vector<std::vector<float>> f32;
+    if (i16) { s16.calloc ((size_t) chunk * 2); scratch.calloc ((size_t) chunk * 2); }
+    else f32.assign ((size_t) numCh, std::vector<float> ((size_t) chunk));
+
+    for (juce::int64 end = total; end > 0;)
+    {
+        const auto start = juce::jmax<juce::int64> (0, end - chunk);
+        const int n = (int) (end - start);
+        if (chunksRead != nullptr) ++*chunksRead;
+        if (i16)
+        {
+            juce::int16* d[2] = { s16.get(), s16.get() + chunk };
+            if (! decode::readInt16 (reader, numCh, start, n, scratch.get(), d)) return 0;
+            for (int i = n; --i >= 0;)
+                for (int c = 0; c < numCh; ++c)
+                    if (std::abs ((float) d[c][i] * (1.0f / 32768.0f)) >= thr) return juce::jmin (total, start + i + 1 + postRoll);
+        }
+        else
+        {
+            float* d[2] = { f32[0].data(), f32[(size_t) (numCh - 1)].data() };
+            if (! decode::readFloat (reader, numCh, start, n, fbuf, d)) return 0;
+            for (int i = n; --i >= 0;)
+                for (int c = 0; c < numCh; ++c)
+                    if (std::abs (d[c][i]) >= thr) return juce::jmin (total, start + i + 1 + postRoll);
+        }
+        end = start;
+    }
+    return juce::jmin (total, postRoll);   // nothing useful (silent file): same value as analyseSample
+}
+
 SampleAnalysis analyseSample (const float* const* ch, int numCh, juce::int64 numFrames, double sr, int rootNote)
 {
     SampleAnalysis a;
@@ -79,6 +138,14 @@ SampleAnalysis analyseSample (const float* const* ch, int numCh, juce::int64 num
     size_t tail = n;
     while (tail > 0 && env[tail - 1] < 0.0001f) --tail;
     a.tailEndFrame = (juce::int64) tail;
+
+    // Sample Reverse: the reverse starts at the useful end, not seconds of near-silent noise later.
+    {
+        const float uthr = usefulEndThreshold (peak);
+        size_t last = n;
+        while (last > 0 && env[last - 1] < uthr) --last;   // 'last' = index of the last useful frame + 1 (0 = none)
+        a.usefulEndFrame = juce::jmin ((juce::int64) n, (juce::int64) last + usefulEndPostRoll (sr));
+    }
 
     const size_t rmsLen = juce::jmin (n - onset, (size_t) (0.4 * sr));
     double acc = 0;
