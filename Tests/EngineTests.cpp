@@ -1,5 +1,5 @@
 // Swell Keys - offline engine tests.
-// Usage: SwellKeysTests [library folder] [--quick] [--report file.md] [--screenshots folder] [--fx-only]
+// Usage: SwellKeysTests [library folder] [--quick] [--report file.md] [--screenshots folder] [--fx-only] [--reverse-only]
 // Without a folder, the library tests use $SWELL_KEYS_LIBRARY, else they are skipped (synthetic tests still run).
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -1509,7 +1509,7 @@ static void takeScreenshots (const juce::File& root, const juce::File& outDir)
     // Effects area, both effects switched off.
     setReal (p, params::id::dlyOn, 0.0f);
     setReal (p, params::id::revOn, 0.0f);
-    se->getEffectsPanel().refresh();
+    se->getFxRack().refresh();
     pumpMessages (200);
     snapshot (*ed, outDir.getChildFile ("fx-main-off.png"));
     // Delay free time, Stereo; reverb Plate, HQ, reverb only.
@@ -1519,11 +1519,33 @@ static void takeScreenshots (const juce::File& root, const juce::File& outDir)
     setReal (p, params::id::revHQ, 1.0f);
     setReal (p, params::id::revOn, 1.0f);
     setReal (p, params::id::dlyOn, 0.0f);
-    se->getEffectsPanel().refresh();
+    se->getFxRack().refresh();
     pumpMessages (200);
     snapshot (*ed, outDir.getChildFile ("fx-main-free-time.png"));
     for (auto* fxId : params::effectIds) { auto* prm = p.apvts.getParameter (fxId); prm->setValueNotifyingHost (prm->getDefaultValue()); }
-    se->getEffectsPanel().refresh();
+    se->getFxRack().refresh();
+    pumpMessages (100);
+
+    // Phase 5 (Reverse), through the editor API: the FX rack, the Reverse page (Reverse, then Ping-Pong) and the Delay
+    // detail editor. Until package D implements them, these show the current main page.
+    snapshot (*ed, outDir.getChildFile ("main-rack.png"));
+    se->showPage (SwellKeysEditor::Page::reverse);
+    setReal (p, params::id::rvsMode, (float) reverse::Mode::reverse);
+    se->refreshNow();
+    pumpMessages (300);
+    snapshot (*ed, outDir.getChildFile ("reverse-page.png"));
+    setReal (p, params::id::rvsMode, (float) reverse::Mode::pingPong);
+    se->refreshNow();
+    pumpMessages (300);
+    snapshot (*ed, outDir.getChildFile ("reverse-page-pingpong.png"));
+    for (auto* rid : params::reverseIds) { auto* prm = p.apvts.getParameter (rid); prm->setValueNotifyingHost (prm->getDefaultValue()); }
+    se->showPage (SwellKeysEditor::Page::instrument);
+    se->openModuleEditor ("delay");
+    se->refreshNow();
+    pumpMessages (300);
+    snapshot (*ed, outDir.getChildFile ("rack-detail-delay.png"));
+    se->openModuleEditor ("delay");   // a second click closes it
+    se->refreshNow();
     pumpMessages (100);
 
     auto& pm = p.getPresets();
@@ -1625,6 +1647,8 @@ int main (int argc, char* argv[])
     args.removeString ("--quick");
     const bool fxOnly = args.contains ("--fx-only");   // only the effect tests (e.g. under a sanitizer)
     args.removeString ("--fx-only");
+    const bool reverseOnly = args.contains ("--reverse-only");   // only the phase 5 Reverse tests
+    args.removeString ("--reverse-only");
     juce::String reportPath;
     for (int i = 0; i < args.size(); ++i) if (args[i] == "--report") { reportPath = args[i + 1]; args.removeRange (i, 2); break; }
     juce::String screenshotPath;
@@ -1657,6 +1681,24 @@ int main (int argc, char* argv[])
         return failed == 0 ? 0 : 1;
     }
 
+    if (reverseOnly)
+    {
+        juce::File root (args.isEmpty() ? juce::SystemStats::getEnvironmentVariable ("SWELL_KEYS_LIBRARY", {}) : args[0]);
+        const auto libraryOrNone = root.isDirectory() ? root : juce::File();
+        runReverseTests (libraryOrNone, quick);
+        runReverseSampleTests (libraryOrNone, quick);
+        runReverseFxTests (libraryOrNone, quick);
+        runReverseReverbTests (libraryOrNone, quick);
+        runReversePageTests (libraryOrNone, quick);
+        paths::setLibraryRootOverride ({});
+        support.deleteRecursively();
+        userPresets.deleteRecursively();
+        testTempFolder().deleteRecursively();
+        std::cout << "\n" << passed << " passed, " << failed << " failed\n";
+        for (auto& f : failures) std::cout << "  FAILED: " << f << "\n";
+        return failed == 0 ? 0 : 1;
+    }
+
     if (fxOnly)
     {
         juce::File root (args.isEmpty() ? juce::SystemStats::getEnvironmentVariable ("SWELL_KEYS_LIBRARY", {}) : args[0]);
@@ -1683,6 +1725,12 @@ int main (int argc, char* argv[])
         runStreamingTests (libraryOrNone, quick);
         runFxTests (libraryOrNone, quick);
         runIllustrationTests (libraryOrNone, quick);
+        // Phase 5, Reverse (after the output level tests once those are merged).
+        runReverseTests (libraryOrNone, quick);
+        runReverseSampleTests (libraryOrNone, quick);
+        runReverseFxTests (libraryOrNone, quick);
+        runReverseReverbTests (libraryOrNone, quick);
+        runReversePageTests (libraryOrNone, quick);
         paths::setLibraryRootOverride ({});
     }
     testPresetsInProcessor();

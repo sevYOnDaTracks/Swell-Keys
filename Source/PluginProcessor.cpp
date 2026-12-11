@@ -27,6 +27,17 @@ SwellKeysProcessor::SwellKeysProcessor()
     fxp.dlyDivision = raw (params::id::dlyDivision); fxp.dlyFeedback = raw (params::id::dlyFeedback); fxp.dlyMix = raw (params::id::dlyMix);
     fxp.dlyLowCut = raw (params::id::dlyLowCut);   fxp.dlyHighCut = raw (params::id::dlyHighCut); fxp.dlyMode = raw (params::id::dlyMode);
     fxp.dlyWidth = raw (params::id::dlyWidth);
+    rvp.rvsMode = raw (params::id::rvsMode);       rvp.rvsStart = raw (params::id::rvsStart);   rvp.rvsEnd = raw (params::id::rvsEnd);
+    rvp.rvsLength = raw (params::id::rvsLength);   rvp.rvsSync = raw (params::id::rvsSync);     rvp.rvsDivision = raw (params::id::rvsDivision);
+    rvp.rvsFadeIn = raw (params::id::rvsFadeIn);   rvp.rvsFadeOut = raw (params::id::rvsFadeOut); rvp.rvsLoop = raw (params::id::rvsLoop);
+    rvp.rvsXfade = raw (params::id::rvsXfade);     rvp.rvsMix = raw (params::id::rvsMix);
+    rvp.rfxOn = raw (params::id::rfxOn);           rvp.rfxDivision = raw (params::id::rfxDivision); rvp.rfxSync = raw (params::id::rfxSync);
+    rvp.rfxFreeMs = raw (params::id::rfxFreeMs);   rvp.rfxContinuous = raw (params::id::rfxContinuous); rvp.rfxFadeIn = raw (params::id::rfxFadeIn);
+    rvp.rfxFadeOut = raw (params::id::rfxFadeOut); rvp.rfxXfade = raw (params::id::rfxXfade);   rvp.rfxMix = raw (params::id::rfxMix);
+    rvp.rfxAlign = raw (params::id::rfxAlign);
+    rvp.rrvOn = raw (params::id::rrvOn);           rvp.rrvMix = raw (params::id::rrvMix);       rvp.rrvLength = raw (params::id::rrvLength);
+    rvp.rrvSync = raw (params::id::rrvSync);       rvp.rrvDivision = raw (params::id::rrvDivision); rvp.rrvPredelay = raw (params::id::rrvPredelay);
+    rvp.rrvTone = raw (params::id::rrvTone);       rvp.rrvFade = raw (params::id::rrvFade);
 
     client = std::make_shared<LibraryService::Client>();
     client->deliver = [this] (Instrument::Ptr inst, const juce::String& id, const juce::String& error) { deliver (inst, id, error); };
@@ -36,10 +47,12 @@ SwellKeysProcessor::SwellKeysProcessor()
     // The default instrument is chosen later, on the message thread: a host restoring a project calls
     // setStateInformation right after construction, and that saved instrument must win.
     if (library->hasScanned()) triggerAsyncUpdate();
+    reverseService.startTimerHz (10);   // Grid Align latency, reverse-resident instrument (message thread)
 }
 
 SwellKeysProcessor::~SwellKeysProcessor()
 {
+    reverseService.stopTimer();
     cancelPendingUpdate();
     presets->removeChangeListener (this);
     library->removeChangeListener (this);
@@ -63,6 +76,7 @@ void SwellKeysProcessor::deliver (Instrument::Ptr inst, const juce::String& id, 
     releaseTriggerTail = inst != nullptr ? inst->longestReleaseTriggerSeconds() : 0.0;
     if (auto* old = pending.exchange (inst != nullptr ? inst.get() : emptyMarker()); old != nullptr && old != emptyMarker())
         old->decReferenceCount();   // never reached the audio thread: safe to release here
+    reverseResidencyPending = false;   // the latest request (reverse-resident or not) is answered
     const juce::ScopedLock sl (uiLock);
     if (inst != nullptr) { loadedId = id; loadedForDisplay = inst; loadError.clear(); }
     else loadError = error;
@@ -116,11 +130,15 @@ void SwellKeysProcessor::handleAsyncUpdate()
 
 void SwellKeysProcessor::selectInstrument (const juce::String& id)
 {
+    // Sample Reverse on: ask for the reverse-resident version straight away (only differs for a streamed instrument).
+    const bool reverseResident = wantsReverseResidency();
     {
         const juce::ScopedLock sl (uiLock);
         selectedId = id;
         loadError.clear();   // the service reports again if this one fails
+        reverseRequestedFor = reverseResident ? id : juce::String();
     }
+    client->reverseResident = reverseResident;
     library->request (*client, id);
     if (id.isEmpty())
     {
@@ -408,10 +426,13 @@ void SwellKeysProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     masterGain.setCurrentAndTargetValue (juce::jmax (0.0001f, juce::Decibels::decibelsToGain (pVolume->load(), -60.0f)));
     scratchSize = juce::jmax (samplesPerBlock, 4096);
     scratch.calloc ((size_t) scratchSize * 2);
-    effects.prepare (sampleRate);   // allocates every effect buffer for this rate; tails cleared, both effects asleep
+    effects.prepare (sampleRate);   // allocates every effect buffer for this rate; tails cleared, every effect asleep
     reverbRunning = false;
     delayRunning = false;
+    tempoReverseRunning = false;
+    reverseReverbRunning = false;
     keyboardState.reset();
+    updateReportedLatency();        // Grid Align (0 unless Tempo Reverse + Grid Align are on)
 }
 
 void SwellKeysProcessor::releaseResources()
@@ -420,6 +441,8 @@ void SwellKeysProcessor::releaseResources()
     effects.reset();
     reverbRunning = false;
     delayRunning = false;
+    tempoReverseRunning = false;
+    reverseReverbRunning = false;
 }
 
 bool SwellKeysProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -439,6 +462,11 @@ double SwellKeysProcessor::getTailLengthSeconds() const
     const auto fx = currentFxSettings (hostBpm.load());
     if (fx.delayOn)  tail += fx::EffectsChain::delayTailSeconds (fx.delay);
     if (fx.reverbOn) tail += fx::EffectsChain::reverbTailSeconds (fx.reverb);
+    // Reverse effects (phase 5), in series with the others.
+    if (fx.tempoReverse.on)
+        tail += fx::EffectsChain::tempoReverseTailSeconds (fx.tempoReverse, hostBpm.load(), timeSigNum.load(), timeSigDen.load(),
+                                                           reportedLatency.load(), currentRate.load());
+    if (fx.reverseReverbOn) tail += fx::EffectsChain::reverseReverbTailSeconds (fx.reverseReverb);
     return tail;
 }
 
@@ -463,7 +491,100 @@ fx::FxSettings SwellKeysProcessor::currentFxSettings (double bpm) const noexcept
     s.delay.highCut = fxp.dlyHighCut->load();
     s.delay.mode = juce::jlimit (0, 2, (int) std::lround (fxp.dlyMode->load()));
     s.delay.width = fxp.dlyWidth->load() * 0.01f;
+
+    auto on = [] (const std::atomic<float>* v) { return v->load() >= 0.5f; };
+    auto index = [] (const std::atomic<float>* v, int count) { return juce::jlimit (0, count - 1, (int) std::lround (v->load())); };
+    s.tempoReverse.on = on (rvp.rfxOn);
+    s.tempoReverse.division = index (rvp.rfxDivision, (int) reverse::kFxDivisions.size());
+    s.tempoReverse.sync = on (rvp.rfxSync);
+    s.tempoReverse.freeMs = rvp.rfxFreeMs->load();
+    s.tempoReverse.continuous = on (rvp.rfxContinuous);
+    s.tempoReverse.fadeIn = on (rvp.rfxFadeIn);
+    s.tempoReverse.fadeOut = on (rvp.rfxFadeOut);
+    s.tempoReverse.crossfadeMs = rvp.rfxXfade->load();
+    s.tempoReverse.mix = rvp.rfxMix->load() * 0.01f;
+    s.tempoReverse.align = on (rvp.rfxAlign);
+    s.reverseReverbOn = on (rvp.rrvOn);
+    s.reverseReverbMix = rvp.rrvMix->load() * 0.01f;
+    // Sync is resolved here: the engine only sees a length in seconds.
+    s.reverseReverb.lengthSeconds = on (rvp.rrvSync)
+        ? (float) juce::jlimit ((double) fx::ReverseReverbEngine::kMinLengthSeconds, (double) fx::ReverseReverbEngine::kMaxLengthSeconds,
+                                reverse::secondsFor (reverse::kReverbDivisions[(size_t) index (rvp.rrvDivision, (int) reverse::kReverbDivisions.size())],
+                                                     bpm, timeSigNum.load(), timeSigDen.load()))
+        : rvp.rrvLength->load();
+    s.reverseReverb.predelayMs = rvp.rrvPredelay->load();
+    s.reverseReverb.tone = rvp.rrvTone->load() * 0.01f;
+    s.reverseReverb.fade = rvp.rrvFade->load() * 0.01f;
     return s;
+}
+
+reverse::SampleReverseParams SwellKeysProcessor::currentSampleReverseParams() const noexcept
+{
+    reverse::SampleReverseParams r;
+    r.mode = reverse::modeFromIndex ((int) std::lround (rvp.rvsMode->load()));
+    r.startPct = rvp.rvsStart->load();
+    r.endPct = rvp.rvsEnd->load();
+    r.sync = rvp.rvsSync->load() >= 0.5f;
+    r.lengthSeconds = rvp.rvsLength->load();
+    r.division = juce::jlimit (0, (int) reverse::kSampleDivisions.size() - 1, (int) std::lround (rvp.rvsDivision->load()));
+    r.fadeInMs = rvp.rvsFadeIn->load();
+    r.fadeOutMs = rvp.rvsFadeOut->load();
+    r.loop = rvp.rvsLoop->load() >= 0.5f;
+    r.crossfadeMs = rvp.rvsXfade->load();
+    r.mix = rvp.rvsMix->load() * 0.01f;
+    r.bpm = reverse::sanitiseBpm (hostBpm.load());
+    r.timeSigNum = timeSigNum.load();
+    r.timeSigDen = timeSigDen.load();
+    return r;
+}
+
+int SwellKeysProcessor::getDisplayKey() const
+{
+    const int played = lastPlayedKey.load();
+    if (played >= 0) return played;
+    if (auto inst = getLoadedInstrument()) return (inst->lowestRoot + inst->highestRoot) / 2;
+    return -1;
+}
+
+bool SwellKeysProcessor::wantsReverseResidency() const noexcept
+{
+    return reverse::modeFromIndex ((int) std::lround (rvp.rvsMode->load())) != reverse::Mode::forward;
+}
+
+void SwellKeysProcessor::updateReportedLatency()
+{
+    // Tempo Reverse Grid Align reports one segment of latency (0 otherwise). Set from the message thread (and
+    // prepareToPlay) only, when it changes; the audio thread reads the reported value from 'reportedLatency'.
+    const double sr = currentRate.load();
+    const int latency = sr > 0.0 ? fx::TempoReverseEngine::latencySamplesFor (currentFxSettings (hostBpm.load()).tempoReverse, hostBpm.load(),
+                                                                              timeSigNum.load(), timeSigDen.load(), sr)
+                                 : 0;
+    if (latency != reportedLatency.load())
+    {
+        reportedLatency = latency;
+        setLatencySamples (latency);
+    }
+}
+
+void SwellKeysProcessor::updateReverseServices()
+{
+    updateReportedLatency();
+
+    // Sample Reverse reads RAM only: a streamed instrument is reloaded with a longer resident part (once per
+    // instrument; switching back to Forward keeps that version until the next instrument change).
+    if (! wantsReverseResidency()) return;
+    auto inst = getLoadedInstrument();
+    if (inst == nullptr || inst->streamedSampleCount() == 0 || inst->reverseResidentSeconds > 0.0) return;
+    juce::String id;
+    {
+        const juce::ScopedLock sl (uiLock);
+        if (selectedId.isEmpty() || inst->id != selectedId || reverseRequestedFor == selectedId) return;
+        id = selectedId;
+        reverseRequestedFor = id;
+    }
+    reverseResidencyPending = true;
+    client->reverseResident = true;
+    library->request (*client, id);   // running notes keep the current version (slot hand-off)
 }
 
 double SwellKeysProcessor::getDelayTimeMs() const noexcept
@@ -482,6 +603,7 @@ void SwellKeysProcessor::updateSettings() noexcept
     s.polyphony = params::polyphonyChoices[juce::jlimit (0, 3, (int) pPoly->load())];
     s.transpose = (int) pTranspose->load();
     s.velocitySensitivity = pVelSens->load() * 0.01f;
+    s.reverse = currentSampleReverseParams();
     voices.setSettings (s);
     fineSemis.setTargetValue (pFine->load() * 0.01f);
     masterGain.setTargetValue (juce::jmax (0.0001f, juce::Decibels::decibelsToGain (pVolume->load(), -60.0f)));
@@ -528,7 +650,10 @@ void SwellKeysProcessor::handleMidi (const juce::MidiMessage& m) noexcept
 {
     const Instrument* inst = currentSlot >= 0 ? slots[(size_t) currentSlot].instrument : nullptr;
     if (m.isNoteOn())
+    {
         voices.noteOn (inst, currentSlot, m.getNoteNumber(), m.getVelocity());
+        lastPlayedKey = juce::jlimit (0, 127, m.getNoteNumber() + voices.getSettings().transpose);
+    }
     else if (m.isNoteOff())
         voices.noteOff (m.getNoteNumber());
     else if (m.isSustainPedalOn() || m.isSustainPedalOff())
@@ -591,6 +716,7 @@ void SwellKeysProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
 
     // UI keyboard <-> host MIDI.
     keyboardState.processNextMidiBuffer (midi, 0, numSamples, true);
+    readTransport();   // tempo, time signature, PPQ of this block (Sample Reverse sync, Tempo Reverse grid, delay sync)
 
     // Offline bounce right after a project opens: wait (up to 15 s) until the instrument requested last has been
     // delivered, instead of rendering silence or an instrument requested earlier.
@@ -607,6 +733,8 @@ void SwellKeysProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         if (wasUnlocked) { voices.resetImmediately(); effects.reset(); }
         reverbRunning = false;
         delayRunning = false;
+        tempoReverseRunning = false;
+        reverseReverbRunning = false;
         wasUnlocked = false;
         activeVoices = 0;
         peakL = 0; peakR = 0;
@@ -615,6 +743,12 @@ void SwellKeysProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     wasUnlocked = true;
 
     updateSettings();
+
+    // Note-on offsets of this block (MIDI merged with the on-screen keyboard), for Tempo Reverse's note-anchored mode.
+    int numNoteOns = 0;
+    for (const auto meta : midi)
+        if (numNoteOns < (int) noteOnOffsets.size() && meta.numBytes >= 3 && (meta.data[0] & 0xf0) == 0x90 && meta.data[2] != 0)
+            noteOnOffsets[(size_t) numNoteOns++] = juce::jlimit (0, numSamples - 1, meta.samplePosition);
 
     int pos = 0;
     for (const auto meta : midi)
@@ -625,18 +759,22 @@ void SwellKeysProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     }
     if (pos < numSamples) renderSegment (buffer, pos, numSamples - pos);
 
-    // Effects: voices -> Delay -> Reverb, before the master volume. The tempo comes from the host (this thread only).
+    // Effects: voices -> Tempo Reverse -> Delay -> Reverse Reverb -> Reverb, before the master volume. The tempo comes
+    // from the host (readTransport, this thread only).
     {
-        double bpm = 120.0;
-        if (auto* ph = getPlayHead())
-            if (auto position = ph->getPosition())
-                if (auto b = position->getBpm(); b.hasValue() && *b > 0.0 && std::isfinite (*b))
-                    bpm = *b;
-        hostBpm = bpm;
-        const auto fxSettings = currentFxSettings (bpm);
-        effects.process (buffer.getWritePointer (0), buffer.getNumChannels() >= 2 ? buffer.getWritePointer (1) : nullptr, numSamples, fxSettings);
+        const auto fxSettings = currentFxSettings (transport.bpm);
+        fx::FxContext ctx;
+        ctx.transport = transport;
+        ctx.noteOnOffsets = noteOnOffsets.data();
+        ctx.numNoteOns = numNoteOns;
+        ctx.alignLatencySamples = reportedLatency.load();
+        ctx.nonRealtime = isNonRealtime();
+        effects.setNonRealtime (ctx.nonRealtime);
+        effects.process (buffer.getWritePointer (0), buffer.getNumChannels() >= 2 ? buffer.getWritePointer (1) : nullptr, numSamples, fxSettings, ctx);
         reverbRunning = effects.isReverbRunning();
         delayRunning = effects.isDelayRunning();
+        tempoReverseRunning = effects.isTempoReverseRunning();
+        reverseReverbRunning = effects.isReverseReverbRunning();
     }
 
     // Master volume (smoothed).
@@ -682,6 +820,33 @@ void SwellKeysProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     bendDisplay = bendTarget;
 }
 
+void SwellKeysProcessor::readTransport() noexcept
+{
+    fx::TransportInfo t;
+    if (auto* ph = getPlayHead())
+        if (auto position = ph->getPosition())
+        {
+            if (auto b = position->getBpm(); b.hasValue() && *b > 0.0 && std::isfinite (*b)) { t.bpm = *b; t.hostBpm = true; }
+            t.playing = position->getIsPlaying();
+            if (auto ppq = position->getPpqPosition(); ppq.hasValue() && std::isfinite (*ppq)) { t.ppqAtBlockStart = *ppq; t.hasPpq = true; }
+            if (auto bar = position->getPpqPositionOfLastBarStart(); bar.hasValue() && std::isfinite (*bar)) { t.barStartPpq = *bar; t.hasBarStart = true; }
+            if (auto bars = position->getBarCount(); bars.hasValue()) { t.barCount = *bars; t.hasBarCount = true; }
+            if (auto sig = position->getTimeSignature(); sig.hasValue())
+            {
+                int num = sig->numerator, den = sig->denominator;
+                reverse::sanitiseTimeSig (num, den);
+                t.timeSigNum = num;
+                t.timeSigDen = den;
+                t.hasTimeSig = true;
+            }
+        }
+    transport = t;
+    hostBpm = t.bpm;          // 120 BPM when the host gives none (as before phase 5)
+    hostHasTempo = t.hostBpm;
+    timeSigNum = t.timeSigNum;
+    timeSigDen = t.timeSigDen;
+}
+
 //==============================================================================
 void SwellKeysProcessor::getStateInformation (juce::MemoryBlock& dest)
 {
@@ -722,6 +887,18 @@ void SwellKeysProcessor::setStateInformation (const void* data, int size)
             state.appendChild (v, nullptr);
             switchedOff.add (sw);
         }
+    // Every other parameter absent from the state (added by a later release, e.g. the reverse parameters) takes its
+    // default: the APVTS would otherwise keep this instance's current value, so an old project loaded where reverse was
+    // switched on would come back reversed.
+    for (auto* prm : getParameters())
+        if (auto* p = dynamic_cast<juce::RangedAudioParameter*> (prm))
+            if (! state.getChildWithProperty ("id", p->paramID).isValid())
+            {
+                juce::ValueTree v ("PARAM");
+                v.setProperty ("id", p->paramID, nullptr);
+                v.setProperty ("value", p->convertFrom0to1 (p->getDefaultValue()), nullptr);
+                state.appendChild (v, nullptr);
+            }
     // The parameters are the project's: never replaced by the preset's values.
     apvts.replaceState (state);
 

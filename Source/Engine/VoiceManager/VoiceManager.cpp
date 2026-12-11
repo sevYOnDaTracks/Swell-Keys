@@ -96,6 +96,8 @@ void VoiceManager::startVoice (const Instrument* inst, int slot, int zone, int n
     if (releaseTrigger) { s.env.attack = 0.0f; s.env.sustain = 1.0f; }
     s.age = ++ageCounter;
     s.isReleaseTrigger = releaseTrigger;
+    s.reverse = settings.reverse;
+    if (releaseTrigger) s.reverse.mode = reverse::Mode::forward;   // release-trigger samples always play forward
     v->start (s);
     // A release-trigger sample plays to its end (one-shot); it is no longer tied to the key or the pedal.
     if (releaseTrigger) v->setState (Voice::State::released);

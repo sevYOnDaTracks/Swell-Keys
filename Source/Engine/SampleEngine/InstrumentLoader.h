@@ -21,7 +21,15 @@ struct LoadOptions
     float maxPeakAfterGainDb = -6.0f;       // never push the loudest note above this
     float maxGainDb = 12.0f;                // limits of the loudness correction
     bool trimLeadingSilence = true;         // start playback at the analysed onset (files untouched)
+    // Sample Reverse (phase 5, package A): when > 0, a streamed sample keeps frames
+    // [0, startFrame + max (preloadFrames, reverseResidentSeconds * sampleRate)) in RAM, so reverse heads (RAM only)
+    // can read that far. Scaled down to fit kReverseResidentBudgetBytes (at least 1.5 s); the value used goes into
+    // Instrument::reverseResidentSeconds. 0 = the normal resident part only.
+    double reverseResidentSeconds = 0.0;
 };
+
+// Extra RAM a reverse-resident instrument may use over all its streamed samples.
+inline constexpr juce::int64 kReverseResidentBudgetBytes = (juce::int64) 1024 * 1024 * 1024;
 
 struct LoadResult
 {

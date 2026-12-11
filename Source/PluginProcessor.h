@@ -92,6 +92,26 @@ public:
     // The effect settings the audio thread uses for these parameter values (tests and tail estimate).
     swellkeys::fx::FxSettings currentFxSettings (double bpm) const noexcept;
 
+    // ---- Reverse (phase 5; any thread unless stated) ----
+    // Key the Reverse page draws: the last played key after transpose; if none yet, the middle of the loaded
+    // instrument's sampled range (-1 without an instrument).
+    int getDisplayKey() const;
+    bool hasHostTempo() const noexcept { return hostHasTempo.load(); }        // the last block's host gave a tempo
+    int getTimeSigNumerator() const noexcept { return timeSigNum.load(); }    // last block (4/4 when the host gives none)
+    int getTimeSigDenominator() const noexcept { return timeSigDen.load(); }
+    float getTempoReversePhase() const noexcept { return effects.tempoReverseEngine().segmentPhase(); }   // 0..1
+    bool isTempoReverseRunning() const noexcept { return tempoReverseRunning.load(); }
+    bool isReverseReverbRunning() const noexcept { return reverseReverbRunning.load(); }
+    bool isReverseReverbReady() const noexcept { return effects.reverseReverbEngine().isImpulseReady(); }
+    int getReportedLatencySamples() const noexcept { return reportedLatency.load(); }   // what the host was told
+    // The Sample Reverse settings new notes get now (parameters + the last block's tempo and time signature).
+    swellkeys::reverse::SampleReverseParams currentSampleReverseParams() const noexcept;
+    // A reverse-resident version of the instrument was requested and has not been delivered yet.
+    bool isReverseResidencyPending() const noexcept { return reverseResidencyPending.load(); }
+    // Message thread (also run by the 10 Hz ReverseService timer): reports the Grid Align latency when it changed and
+    // asks for the reverse-resident instrument when Sample Reverse needs it. Public for tests.
+    void updateReverseServices();
+
     juce::AudioProcessorValueTreeState apvts;
     juce::MidiKeyboardState keyboardState;
 
@@ -107,6 +127,9 @@ private:
     void renderSegment (juce::AudioBuffer<float>&, int start, int num) noexcept;
     void updateSettings() noexcept;
     void deliver (swellkeys::Instrument::Ptr, const juce::String& id, const juce::String& error);
+    void readTransport() noexcept;                          // audio thread: play head -> transport, tempo atomics
+    void updateReportedLatency();                           // message thread / prepareToPlay
+    bool wantsReverseResidency() const noexcept;
     void syncPresetModel();                                 // message thread: gives the current model to the presets
     using ParamValues = std::map<juce::String, float>;      // parameter id -> real value
     ParamValues currentValues() const;
@@ -151,9 +174,39 @@ private:
         std::atomic<float>* dlyLowCut = nullptr; std::atomic<float>* dlyHighCut = nullptr; std::atomic<float>* dlyMode = nullptr;
         std::atomic<float>* dlyWidth = nullptr;
     } fxp;
+    struct ReverseParams
+    {
+        std::atomic<float>* rvsMode = nullptr; std::atomic<float>* rvsStart = nullptr; std::atomic<float>* rvsEnd = nullptr;
+        std::atomic<float>* rvsLength = nullptr; std::atomic<float>* rvsSync = nullptr; std::atomic<float>* rvsDivision = nullptr;
+        std::atomic<float>* rvsFadeIn = nullptr; std::atomic<float>* rvsFadeOut = nullptr; std::atomic<float>* rvsLoop = nullptr;
+        std::atomic<float>* rvsXfade = nullptr; std::atomic<float>* rvsMix = nullptr;
+        std::atomic<float>* rfxOn = nullptr; std::atomic<float>* rfxDivision = nullptr; std::atomic<float>* rfxSync = nullptr;
+        std::atomic<float>* rfxFreeMs = nullptr; std::atomic<float>* rfxContinuous = nullptr; std::atomic<float>* rfxFadeIn = nullptr;
+        std::atomic<float>* rfxFadeOut = nullptr; std::atomic<float>* rfxXfade = nullptr; std::atomic<float>* rfxMix = nullptr;
+        std::atomic<float>* rfxAlign = nullptr;
+        std::atomic<float>* rrvOn = nullptr; std::atomic<float>* rrvMix = nullptr; std::atomic<float>* rrvLength = nullptr;
+        std::atomic<float>* rrvSync = nullptr; std::atomic<float>* rrvDivision = nullptr; std::atomic<float>* rrvPredelay = nullptr;
+        std::atomic<float>* rrvTone = nullptr; std::atomic<float>* rrvFade = nullptr;
+    } rvp;
     swellkeys::fx::EffectsChain effects;
     std::atomic<double> hostBpm { 120.0 };
     std::atomic<bool> reverbRunning { false }, delayRunning { false };
+    // Reverse: transport of the current block (audio thread), what the UI and the message thread may read.
+    swellkeys::fx::TransportInfo transport;
+    std::array<int, swellkeys::fx::FxContext::kMaxNoteOns> noteOnOffsets {};
+    std::atomic<bool> hostHasTempo { false }, tempoReverseRunning { false }, reverseReverbRunning { false };
+    std::atomic<int> timeSigNum { 4 }, timeSigDen { 4 };
+    std::atomic<int> reportedLatency { 0 };     // latency reported to the host (setLatencySamples), read by the audio thread
+    std::atomic<int> lastPlayedKey { -1 };      // note after transpose of the last note-on (Reverse page)
+    std::atomic<bool> reverseResidencyPending { false };
+    juce::String reverseRequestedFor;           // message thread: instrument id a reverse-resident version was asked for
+    struct ReverseService : juce::Timer         // 10 Hz, message thread
+    {
+        explicit ReverseService (SwellKeysProcessor& p) : owner (p) {}
+        void timerCallback() override { owner.updateReverseServices(); }
+        SwellKeysProcessor& owner;
+    };
+    ReverseService reverseService { *this };
 
     std::atomic<int> activeVoices { 0 }, currentBlock { 0 };
     std::atomic<float> peakL { 0 }, peakR { 0 }, bendDisplay { 0 };

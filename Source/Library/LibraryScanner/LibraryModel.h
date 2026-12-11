@@ -12,6 +12,9 @@ struct SampleAnalysis
     float peakDb = -150.0f;
     float attackRmsDb = -150.0f;    // RMS of the first 400 ms after the onset (loudness matching)
     juce::int64 tailEndFrame = 0;   // last frame above -80 dBFS
+    // Sample Reverse: last frame >= max (peak - 60 dB, -90 dBFS) + 10 ms post-roll, at most the length. 0 = unknown
+    // (an index written before phase 5: the loader computes it from the end of the file). Index key "uend".
+    juce::int64 usefulEndFrame = 0;
     float detectedHz = 0;           // fundamental found by the YIN detector (0 = none)
     float pitchConfidence = 0;      // 0..1 (1 - YIN aperiodicity); low for noisy / inharmonic material
     float centsFromRoot = 0;        // detected pitch vs mapped root, folded to the nearest octave

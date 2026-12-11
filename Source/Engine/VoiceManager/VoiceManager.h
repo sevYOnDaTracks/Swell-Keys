@@ -26,6 +26,7 @@ public:
         float retriggerFade = 0.12f;         // seconds: a re-struck note fades its previous voice this fast
         float stealFade = 0.005f;
         float releaseTriggerGain = 0.6f;     // relative level of release-trigger samples
+        reverse::SampleReverseParams reverse; // Sample Reverse (filled by the processor every block, latched per note)
     };
 
     void prepare (double sampleRate);

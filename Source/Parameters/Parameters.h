@@ -7,7 +7,8 @@ namespace swellkeys::params
 {
 inline constexpr int kVersionHintOriginal = 1;   // parameters of the first releases (0.1 / 0.2): hint 1 forever
 inline constexpr int kVersionHintEffects = 2;    // reverb and delay (added after 0.2)
-inline constexpr int kVersionHint = kVersionHintEffects;   // the latest release's hint
+inline constexpr int kVersionHintReverse = 3;    // Sample Reverse, Tempo Reverse FX, Reverse Reverb (phase 5)
+inline constexpr int kVersionHint = kVersionHintReverse;   // the latest release's hint
 
 namespace id
 {
@@ -45,6 +46,38 @@ inline constexpr const char* dlyLowCut      = "dlyLowCut";
 inline constexpr const char* dlyHighCut     = "dlyHighCut";
 inline constexpr const char* dlyMode        = "dlyMode";
 inline constexpr const char* dlyWidth       = "dlyWidth";
+// Sample Reverse, in the voices (version hint 3)
+inline constexpr const char* rvsMode        = "rvsMode";
+inline constexpr const char* rvsStart       = "rvsStart";
+inline constexpr const char* rvsEnd         = "rvsEnd";
+inline constexpr const char* rvsLength      = "rvsLength";
+inline constexpr const char* rvsSync        = "rvsSync";
+inline constexpr const char* rvsDivision    = "rvsDivision";
+inline constexpr const char* rvsFadeIn      = "rvsFadeIn";
+inline constexpr const char* rvsFadeOut     = "rvsFadeOut";
+inline constexpr const char* rvsLoop        = "rvsLoop";
+inline constexpr const char* rvsXfade       = "rvsXfade";
+inline constexpr const char* rvsMix         = "rvsMix";
+// Tempo Reverse FX (version hint 3)
+inline constexpr const char* rfxOn          = "rfxOn";
+inline constexpr const char* rfxDivision    = "rfxDivision";
+inline constexpr const char* rfxSync        = "rfxSync";
+inline constexpr const char* rfxFreeMs      = "rfxFreeMs";
+inline constexpr const char* rfxContinuous  = "rfxContinuous";
+inline constexpr const char* rfxFadeIn      = "rfxFadeIn";
+inline constexpr const char* rfxFadeOut     = "rfxFadeOut";
+inline constexpr const char* rfxXfade       = "rfxXfade";
+inline constexpr const char* rfxMix         = "rfxMix";
+inline constexpr const char* rfxAlign       = "rfxAlign";
+// Reverse Reverb (version hint 3)
+inline constexpr const char* rrvOn          = "rrvOn";
+inline constexpr const char* rrvMix         = "rrvMix";
+inline constexpr const char* rrvLength      = "rrvLength";
+inline constexpr const char* rrvSync        = "rrvSync";
+inline constexpr const char* rrvDivision    = "rrvDivision";
+inline constexpr const char* rrvPredelay    = "rrvPredelay";
+inline constexpr const char* rrvTone        = "rrvTone";
+inline constexpr const char* rrvFade        = "rrvFade";
 }
 
 // Effect defaults: both effects ON at a light setting. Presets that do not store their own effect values apply these
@@ -74,12 +107,55 @@ inline constexpr float dlyLowCut   = 250.0f;   // Hz
 inline constexpr float dlyHighCut  = 4500.0f;  // Hz
 inline constexpr int   dlyMode     = 2;        // Ping-Pong
 inline constexpr float dlyWidth    = 80.0f;    // %
+
+// Reverse (phase 5, brief §12): every reverse feature is OFF / Forward by default, so presets and projects that do not
+// store these values sound exactly as before. Mix 50 % for both reverse effects.
+inline constexpr int   rvsMode       = 0;        // Forward (reverse::Mode)
+inline constexpr float rvsStart      = 0.0f;     // %
+inline constexpr float rvsEnd        = 100.0f;   // %
+inline constexpr float rvsLength     = 3.0f;     // s (reverse::kDefaultLengthSeconds; the maximum, 20 s, means Full)
+inline constexpr bool  rvsSync       = false;
+inline constexpr int   rvsDivision   = 3;        // 1/2 (reverse::kSampleDivisionDefault)
+inline constexpr float rvsFadeIn     = 10.0f;    // ms
+inline constexpr float rvsFadeOut    = 10.0f;    // ms
+inline constexpr bool  rvsLoop       = false;
+inline constexpr float rvsXfade      = 30.0f;    // ms
+// Sample Reverse is a playback mode, not an effect: choosing "Reverse" must sound reversed, not a forward / reverse
+// blend. Deliberate deviation from brief §12 (50 %), one constant to change if the owner prefers 50 %.
+inline constexpr float rvsMix        = 100.0f;   // % reverse share
+inline constexpr bool  rfxOn         = false;
+inline constexpr int   rfxDivision   = 3;        // 1/4 (reverse::kFxDivisionDefault)
+inline constexpr bool  rfxSync       = true;
+inline constexpr float rfxFreeMs     = 500.0f;   // ms
+inline constexpr bool  rfxContinuous = false;
+inline constexpr bool  rfxFadeIn     = true;
+inline constexpr bool  rfxFadeOut    = false;
+inline constexpr float rfxXfade      = 8.0f;     // ms
+inline constexpr float rfxMix        = 50.0f;    // %
+inline constexpr bool  rfxAlign      = false;
+inline constexpr bool  rrvOn         = false;
+inline constexpr float rrvMix        = 50.0f;    // %
+inline constexpr float rrvLength     = 2.0f;     // s
+inline constexpr bool  rrvSync       = false;
+inline constexpr int   rrvDivision   = 2;        // 1/2 (reverse::kReverbDivisionDefault)
+inline constexpr float rrvPredelay   = 0.0f;     // ms
+inline constexpr float rrvTone       = 60.0f;    // %
+inline constexpr float rrvFade       = 20.0f;    // %
 }
 
 // Every reverb / delay parameter id (tests, UI).
 inline constexpr const char* effectIds[] = { id::revOn, id::revAlgo, id::revMix, id::revLength, id::revTone, id::revPredelay, id::revSize,
                                              id::revDamping, id::revWidth, id::revHQ, id::dlyOn, id::dlySync, id::dlyTimeMs, id::dlyDivision,
                                              id::dlyFeedback, id::dlyMix, id::dlyLowCut, id::dlyHighCut, id::dlyMode, id::dlyWidth };
+
+// Every reverse parameter id (version hint 3; tests, UI reset). effectIds keeps only the reverb / delay ids: the
+// migration of projects saved before the effects existed depends on that list.
+inline constexpr const char* reverseIds[] = { id::rvsMode, id::rvsStart, id::rvsEnd, id::rvsLength, id::rvsSync, id::rvsDivision,
+                                              id::rvsFadeIn, id::rvsFadeOut, id::rvsLoop, id::rvsXfade, id::rvsMix,
+                                              id::rfxOn, id::rfxDivision, id::rfxSync, id::rfxFreeMs, id::rfxContinuous, id::rfxFadeIn,
+                                              id::rfxFadeOut, id::rfxXfade, id::rfxMix, id::rfxAlign,
+                                              id::rrvOn, id::rrvMix, id::rrvLength, id::rrvSync, id::rrvDivision, id::rrvPredelay,
+                                              id::rrvTone, id::rrvFade };
 
 juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 

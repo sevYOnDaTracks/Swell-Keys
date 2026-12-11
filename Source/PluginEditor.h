@@ -8,6 +8,8 @@
 #include "UI/Components/LevelMeter.h"
 #include "UI/Components/Knob.h"
 #include "UI/Components/EffectsPanel.h"
+#include "UI/Rack/FxRack.h"
+#include "UI/Reverse/ReversePage.h"
 #include "UI/Illustrations.h"
 
 using Knob = swellkeys::ui::Knob;
@@ -28,7 +30,14 @@ public:
     // Tests and the screenshot tool.
     swellkeys::ui::BrowserPanel& getBrowser() noexcept { return browser; }
     swellkeys::ui::LibraryPage& getLibraryPage() noexcept { return libraryPage; }
-    swellkeys::ui::EffectsPanel& getEffectsPanel() noexcept { return effectsPanel; }
+    // Main page pages (Documentation/PHASE5_DESIGN.md §6.4). Scaffold: showPage() only records the page; the
+    // Instrument page stays on screen until package D implements the Reverse page.
+    enum class Page { instrument, reverse };
+    void showPage (Page);
+    Page getPage() const noexcept { return page; }
+    swellkeys::ui::FxRack& getFxRack() noexcept { return fxRack; }                 // replaces getEffectsPanel()
+    swellkeys::ui::ReversePage& getReversePage() noexcept { return reversePage; }
+    void openModuleEditor (const juce::String& moduleId);   // "delay" | "reverb" (scaffold: no-op)
     void showLibraryPage (bool shouldShow);
     bool isLibraryPageShown() const noexcept { return libraryPage.isVisible(); }
     void refreshNow();   // what the change messages and the timer do, at once
@@ -38,7 +47,7 @@ public:
     const juce::String& getBannerIllustration() const noexcept { return artKey; }
     bool isBannerFading() const noexcept;
     juce::Rectangle<int> getBannerArea() const noexcept { return stageArea; }
-    juce::Rectangle<int> getEffectsArea() const noexcept { return fxArea; }
+    juce::Rectangle<int> getEffectsArea() const noexcept { return fxArea; }   // = the rack's area
 
 private:
     // Everything is laid out in the 1440 x 810 design space, then scaled as a whole (sharp: vector drawing).
@@ -88,9 +97,11 @@ private:
     juce::ComboBox polyphonyBox;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> polyAttachment;
 
-    swellkeys::ui::EffectsPanel effectsPanel;
+    swellkeys::ui::FxRack fxRack;
     swellkeys::ui::BrowserPanel browser;
     swellkeys::ui::LibraryPage libraryPage;
+    swellkeys::ui::ReversePage reversePage;
+    Page page = Page::instrument;
     swellkeys::ui::SwellKeyboard keyboard;
     swellkeys::ui::LevelMeter meter;
     juce::TooltipWindow tooltips { this, 600 };

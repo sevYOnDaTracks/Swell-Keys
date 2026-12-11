@@ -19,9 +19,10 @@ SwellKeysEditor::SwellKeysEditor (SwellKeysProcessor& p)
       transpose (p.apvts, params::id::transpose, "Transp."),
       fine (p.apvts, params::id::fineTune, "Fine"),
       bend (p.apvts, params::id::pitchBendRange, "Bend"),
-      effectsPanel (p.apvts, [&p] { return p.getDelayTimeMs(); }, [&p] { return p.getHostBpm(); }),
+      fxRack (p.apvts, [&p] { return p.getDelayTimeMs(); }, [&p] { return p.getHostBpm(); }),
       browser (presets),
       libraryPage (p.getLibrary(), presets),
+      reversePage (p),
       keyboard (p.keyboardState)
 {
     setLookAndFeel (&look);
@@ -30,7 +31,7 @@ SwellKeysEditor::SwellKeysEditor (SwellKeysProcessor& p)
     addAndMakeVisible (content);
     for (auto* c : std::initializer_list<juce::Component*> { &prevButton, &nextButton, &randomButton, &favouriteButton, &saveButton, &gearButton,
                                                               &volume, &attack, &decay, &sustain, &release, &velocity, &transpose, &fine, &bend,
-                                                              &linButton, &expButton, &polyphonyBox, &effectsPanel, &browser, &keyboard, &meter })
+                                                              &linButton, &expButton, &polyphonyBox, &fxRack, &browser, &keyboard, &meter })
         content.addAndMakeVisible (c);
     content.addChildComponent (libraryPage);
 
@@ -120,7 +121,7 @@ void SwellKeysEditor::refreshNow()
 {
     browser.refresh();
     libraryPage.refresh();
-    effectsPanel.refresh();
+    fxRack.refresh();
     refreshInstrumentInfo();
     refreshPresetInfo();
     content.repaint();
@@ -133,6 +134,16 @@ void SwellKeysEditor::showLibraryPage (bool shouldShow)
     if (shouldShow) libraryPage.toFront (false);
     gearButton.setToggleState (shouldShow, juce::dontSendNotification);
     content.repaint();
+}
+
+void SwellKeysEditor::showPage (Page p)
+{
+    page = p;   // scaffold: package D shows the Reverse page here
+}
+
+void SwellKeysEditor::openModuleEditor (const juce::String& moduleId)
+{
+    juce::ignoreUnused (moduleId);   // scaffold: package D opens the module's detail editor here
 }
 
 void SwellKeysEditor::paint (juce::Graphics& g) { g.fillAll (colours::background); }
@@ -167,7 +178,7 @@ void SwellKeysEditor::layoutContent()
     stageArea = r.removeFromTop (192);
     r.removeFromTop (12);
     fxArea = r;
-    effectsPanel.setBounds (fxArea);
+    fxRack.setBounds (fxArea);
     pageArea = juce::Rectangle<int> (20, headerArea.getBottom() + 10, designWidth - 40, statusArea.getY() - headerArea.getBottom() - 14);
 
     browser.setBounds (left);

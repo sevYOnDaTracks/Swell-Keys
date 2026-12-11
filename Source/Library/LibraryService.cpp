@@ -245,6 +245,13 @@ void LibraryService::request (Client& c, const juce::String& id)
     notify();
 }
 
+bool LibraryService::wouldStream (const InstrumentEntry& entry, const LoadOptions& o)
+{
+    // Same decision as loadInstrument (per instrument; per sample it then also needs a long, unlooped sample).
+    return o.streaming == StreamingMode::always
+        || (o.streaming == StreamingMode::automatic && estimateDecodedBytes (entry) > o.streamAboveBytes);
+}
+
 void LibraryService::updateCacheBytes()
 {
     size_t b = 0;
@@ -376,9 +383,11 @@ void LibraryService::serveClients()
         const int gen = c->requestGeneration.load();
         if (gen == c->servedGeneration) continue;
         juce::String id;
+        bool reverseResident = false;
         {
             const juce::ScopedLock sl (c->lock);
             id = c->requestedId;
+            reverseResident = c->reverseResident.load();
         }
         if (id.isEmpty())
         {
@@ -391,20 +400,25 @@ void LibraryService::serveClients()
 
         Instrument::Ptr inst;
         juce::String error;
+        LoadOptions opt;
+        { const juce::ScopedLock sl (cacheLock); opt = options; }
+        const auto* entry = modelNow->find (id);
+        // Sample Reverse: an instrument that streams gets its own reverse-resident version, cached separately; one
+        // that would not stream is entirely in RAM already (no duplicate).
+        const bool reverseVersion = reverseResident && entry != nullptr && wouldStream (*entry, opt);
+        if (reverseVersion) opt.reverseResidentSeconds = kReverseResidentSeconds;
+        const auto cacheKey = reverseVersion ? id + "#reverse" : id;
         {
             const juce::ScopedLock sl (cacheLock);
-            auto it = cache.find (id);
+            auto it = cache.find (cacheKey);
             if (it != cache.end()) { inst = it->second.instrument; it->second.lastUsed = juce::Time::getMillisecondCounter(); }
             else c->loading = true;   // a re-serve after a rescan also shows (and waits for) the load
         }
         if (inst == nullptr)
         {
-            const auto* entry = modelNow->find (id);
             if (entry == nullptr) error = "Instrument not found in the library: " + id;
             else
             {
-                LoadOptions opt;
-                { const juce::ScopedLock sl (cacheLock); opt = options; }
                 // Paths are relative to the instrument's own library folder (main or imported).
                 auto result = loadInstrument (*entry, entry->libraryRoot, opt,
                                               [this, c, gen] { return threadShouldExit() || c->requestGeneration.load() != gen; },
@@ -419,7 +433,7 @@ void LibraryService::serveClients()
                     for (auto& [path, a] : result.analyses) idx.updateAnalysis (path, a);
                 }
                 const juce::ScopedLock sl (cacheLock);
-                if (inst != nullptr) { cache[id] = { inst, juce::Time::getMillisecondCounter() }; updateCacheBytes(); }
+                if (inst != nullptr) { cache[cacheKey] = { inst, juce::Time::getMillisecondCounter() }; updateCacheBytes(); }
             }
         }
         c->servedGeneration = gen;

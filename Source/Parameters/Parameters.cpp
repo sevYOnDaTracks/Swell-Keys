@@ -1,6 +1,7 @@
 #include "Parameters.h"
 #include "../Engine/Effects/DelayEngine.h"
 #include "../Engine/Effects/ReverbEngine.h"
+#include "../Engine/ReverseEngine/ReverseTypes.h"
 
 namespace swellkeys::params
 {
@@ -108,6 +109,60 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     layout.add (std::make_unique<AudioParameterFloat> (fxid (id::dlyHighCut), "Delay High Cut", skewed (1000.0f, 20000.0f, 5000.0f, 1.0f), defaults::dlyHighCut, hz));
     layout.add (std::make_unique<AudioParameterChoice> (fxid (id::dlyMode), "Delay Mode", StringArray { "Mono", "Stereo", "Ping-Pong" }, defaults::dlyMode));
     layout.add (std::make_unique<AudioParameterFloat> (fxid (id::dlyWidth), "Delay Width", NormalisableRange<float> (0.0f, 100.0f, 0.1f), defaults::dlyWidth, percent));
+
+    // ---- Reverse (version hint 3, Documentation/PHASE5_DESIGN.md §5). Everything OFF / Forward by default: a preset or
+    // project that does not store these values sounds as before. Choice lists come from ReverseTypes.h (stable order).
+    auto rid = [] (const char* s) { return ParameterID { s, kVersionHintReverse }; };
+    auto names = [] (const auto& list)
+    {
+        StringArray a;
+        for (auto& n : list) a.add (n.name);
+        return a;
+    };
+    StringArray modes;
+    for (auto* m : reverse::kModeNames) modes.add (m);
+    // Lengths shown in ms below one second, in seconds above.
+    auto msOrSeconds = AudioParameterFloatAttributes().withLabel ("ms")
+                           .withStringFromValueFunction ([] (float v, int) { return v < 1000.0f ? String (roundToInt (v)) + " ms" : String (v / 1000.0f, 2) + " s"; })
+                           .withValueFromStringFunction ([number] (const String& t)
+                                                         { return t.containsIgnoreCase ("ms") || ! t.containsIgnoreCase ("s") ? number (t) : number (t) * 1000.0f; });
+    auto lengthAttr = AudioParameterFloatAttributes().withLabel ("s")
+                          .withStringFromValueFunction ([] (float v, int n)
+                                                        { return v >= reverse::kLengthFullSeconds - 0.05f ? String ("Full") : secondsText (v, n); })
+                          .withValueFromStringFunction ([] (const String& t)
+                                                        { return t.containsIgnoreCase ("full") ? reverse::kLengthFullSeconds : secondsFromText (t); });
+
+    layout.add (std::make_unique<AudioParameterChoice> (rid (id::rvsMode), "Sample Reverse Mode", modes, defaults::rvsMode));
+    layout.add (std::make_unique<AudioParameterFloat> (rid (id::rvsStart), "Sample Reverse Start", NormalisableRange<float> (0.0f, 95.0f, 0.1f), defaults::rvsStart, percent));
+    layout.add (std::make_unique<AudioParameterFloat> (rid (id::rvsEnd), "Sample Reverse End", NormalisableRange<float> (5.0f, 100.0f, 0.1f), defaults::rvsEnd, percent));
+    layout.add (std::make_unique<AudioParameterFloat> (rid (id::rvsLength), "Sample Reverse Length", skewed (0.05f, reverse::kLengthFullSeconds, 2.0f, 0.0f), defaults::rvsLength, lengthAttr));
+    layout.add (std::make_unique<AudioParameterBool> (rid (id::rvsSync), "Sample Reverse Sync", defaults::rvsSync));
+    layout.add (std::make_unique<AudioParameterChoice> (rid (id::rvsDivision), "Sample Reverse Division", names (reverse::kSampleDivisions), defaults::rvsDivision));
+    layout.add (std::make_unique<AudioParameterFloat> (rid (id::rvsFadeIn), "Sample Reverse Fade In", skewed (0.0f, 2000.0f, 150.0f, 0.1f), defaults::rvsFadeIn, ms));
+    layout.add (std::make_unique<AudioParameterFloat> (rid (id::rvsFadeOut), "Sample Reverse Fade Out", skewed (0.0f, 2000.0f, 150.0f, 0.1f), defaults::rvsFadeOut, ms));
+    layout.add (std::make_unique<AudioParameterBool> (rid (id::rvsLoop), "Sample Reverse Loop", defaults::rvsLoop));
+    layout.add (std::make_unique<AudioParameterFloat> (rid (id::rvsXfade), "Sample Reverse Crossfade", skewed (0.0f, 500.0f, 60.0f, 0.1f), defaults::rvsXfade, ms));
+    layout.add (std::make_unique<AudioParameterFloat> (rid (id::rvsMix), "Sample Reverse Mix", NormalisableRange<float> (0.0f, 100.0f, 0.1f), defaults::rvsMix, percent));
+
+    layout.add (std::make_unique<AudioParameterBool> (rid (id::rfxOn), "Reverse FX On", defaults::rfxOn));
+    layout.add (std::make_unique<AudioParameterChoice> (rid (id::rfxDivision), "Reverse FX Division", names (reverse::kFxDivisions), defaults::rfxDivision));
+    layout.add (std::make_unique<AudioParameterBool> (rid (id::rfxSync), "Reverse FX Sync", defaults::rfxSync));
+    layout.add (std::make_unique<AudioParameterFloat> (rid (id::rfxFreeMs), "Reverse FX Free Length", skewed (10.0f, 16000.0f, 500.0f, 0.1f), defaults::rfxFreeMs, msOrSeconds));
+    layout.add (std::make_unique<AudioParameterBool> (rid (id::rfxContinuous), "Reverse FX Continuous", defaults::rfxContinuous));
+    layout.add (std::make_unique<AudioParameterBool> (rid (id::rfxFadeIn), "Reverse FX Fade In", defaults::rfxFadeIn));
+    layout.add (std::make_unique<AudioParameterBool> (rid (id::rfxFadeOut), "Reverse FX Fade Out", defaults::rfxFadeOut));
+    layout.add (std::make_unique<AudioParameterFloat> (rid (id::rfxXfade), "Reverse FX Crossfade", skewed (1.0f, 50.0f, 10.0f, 0.1f), defaults::rfxXfade, ms));
+    layout.add (std::make_unique<AudioParameterFloat> (rid (id::rfxMix), "Reverse FX Mix", NormalisableRange<float> (0.0f, 100.0f, 0.1f), defaults::rfxMix, percent));
+    layout.add (std::make_unique<AudioParameterBool> (rid (id::rfxAlign), "Reverse FX Grid Align", defaults::rfxAlign));
+
+    layout.add (std::make_unique<AudioParameterBool> (rid (id::rrvOn), "Reverse Reverb On", defaults::rrvOn));
+    layout.add (std::make_unique<AudioParameterFloat> (rid (id::rrvMix), "Reverse Reverb Mix", NormalisableRange<float> (0.0f, 100.0f, 0.1f), defaults::rrvMix, percent));
+    layout.add (std::make_unique<AudioParameterFloat> (rid (id::rrvLength), "Reverse Reverb Length", skewed (0.2f, 8.0f, 2.0f, 0.0f), defaults::rrvLength, timeAttr));
+    layout.add (std::make_unique<AudioParameterBool> (rid (id::rrvSync), "Reverse Reverb Sync", defaults::rrvSync));
+    layout.add (std::make_unique<AudioParameterChoice> (rid (id::rrvDivision), "Reverse Reverb Division", names (reverse::kReverbDivisions), defaults::rrvDivision));
+    layout.add (std::make_unique<AudioParameterFloat> (rid (id::rrvPredelay), "Reverse Reverb Pre-delay", skewed (0.0f, 500.0f, 80.0f, 0.1f), defaults::rrvPredelay, ms));
+    layout.add (std::make_unique<AudioParameterFloat> (rid (id::rrvTone), "Reverse Reverb Tone", NormalisableRange<float> (0.0f, 100.0f, 0.1f), defaults::rrvTone, percent));
+    layout.add (std::make_unique<AudioParameterFloat> (rid (id::rrvFade), "Reverse Reverb Fade", NormalisableRange<float> (0.0f, 100.0f, 0.1f), defaults::rrvFade, percent));
     return layout;
 }
 }

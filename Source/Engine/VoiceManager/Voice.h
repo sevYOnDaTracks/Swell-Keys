@@ -1,6 +1,7 @@
 #pragma once
 #include "Envelope.h"
 #include "../SampleEngine/Instrument.h"
+#include "../ReverseEngine/SampleReverse.h"
 
 namespace swellkeys
 {
@@ -28,6 +29,7 @@ public:
         Envelope::Params env;
         juce::uint64 age = 0;          // allocation order, for stealing
         bool isReleaseTrigger = false;
+        reverse::SampleReverseParams reverse;   // Sample Reverse settings latched at note-on (release triggers: Forward)
     };
 
     // Shared by the voices of one VoiceManager.

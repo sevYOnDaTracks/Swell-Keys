@@ -24,6 +24,9 @@ public:
         // message thread -> service
         juce::CriticalSection lock;
         juce::String requestedId;
+        // Sample Reverse (phase 5): ask for the reverse-resident version of the instrument (streamed samples keep
+        // LoadOptions::reverseResidentSeconds in RAM). Read with requestedId at the next request().
+        std::atomic<bool> reverseResident { false };
         std::atomic<int> requestGeneration { 0 };
         int servedGeneration = 0;                       // service thread only
         // service -> processor (called on the service thread, under 'lock', must be quick and lock-free inside)
@@ -73,6 +76,10 @@ public:
     void registerClient (std::shared_ptr<Client>);
     void unregisterClient (const std::shared_ptr<Client>&);
     void request (Client&, const juce::String& instrumentId);   // message thread (or any non-audio thread)
+    // True when loading 'entry' with these options streams it (the instrument-level decision of loadInstrument).
+    // Only such an instrument gets a separate reverse-resident version (cache key id + "#reverse").
+    static bool wouldStream (const InstrumentEntry&, const LoadOptions&);
+    static constexpr double kReverseResidentSeconds = 8.0;   // asked for by a reverse-resident request
     void wake() { notify(); }
 
     size_t cachedBytes() const noexcept { return cacheBytes.load(); }   // lock-free (UI timer)

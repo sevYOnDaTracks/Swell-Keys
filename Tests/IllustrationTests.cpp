@@ -472,20 +472,29 @@ void testEditor()
                 se->setSize (SwellKeysEditor::designWidth, SwellKeysEditor::designHeight);
             }
 
-            // Layout: the taller banner leaves the effect modules whole and nothing overlaps in them.
+            // Layout: the taller banner leaves the FX rack whole; inside it, at every depth, each visible component sits
+            // inside its parent and visible siblings never overlap.
             const auto fx = se->getEffectsArea();
-            bool inside = banner.getHeight() > 118 && fx.getY() > banner.getBottom() && fx.getHeight() >= 280;
-            auto& panel = se->getEffectsPanel();
-            juce::Array<juce::Component*> shown;
-            for (auto* c : panel.getChildren()) if (c->isVisible()) shown.add (c);
+            auto& rack = se->getFxRack();
+            bool inside = banner.getHeight() > 118 && fx.getY() > banner.getBottom() && fx.getHeight() >= 200 && rack.getBounds() == fx;
             bool overlaps = false;
-            for (int i = 0; i < shown.size(); ++i)
+            int checked = 0;
+            std::function<void (juce::Component&)> visit = [&] (juce::Component& parent)
             {
-                inside &= panel.getLocalBounds().contains (shown[i]->getBounds());
-                for (int j = i + 1; j < shown.size(); ++j) overlaps |= shown[i]->getBounds().intersects (shown[j]->getBounds());
-            }
-            check (inside && ! overlaps, "taller banner: effect controls inside their panel, none overlapping",
-                   "banner " + juce::String (banner.getHeight()) + " px, effects " + juce::String (fx.getHeight()) + " px");
+                juce::Array<juce::Component*> shown;
+                for (auto* c : parent.getChildren()) if (c->isVisible()) shown.add (c);
+                for (int i = 0; i < shown.size(); ++i)
+                {
+                    ++checked;
+                    inside &= parent.getLocalBounds().contains (shown[i]->getBounds());
+                    for (int j = i + 1; j < shown.size(); ++j) overlaps |= shown[i]->getBounds().intersects (shown[j]->getBounds());
+                    visit (*shown[i]);
+                }
+            };
+            visit (rack);
+            check (inside && ! overlaps && checked > 0, "taller banner: FX rack controls inside their parents, none overlapping",
+                   "banner " + juce::String (banner.getHeight()) + " px, rack " + juce::String (fx.getHeight()) + " px, "
+                       + juce::String (checked) + " components checked");
 
             // A new image dropped into the user folder shows up without reopening the window.
             writeImage (artFolder.getChildFile ("Category - " + catB + ".png"), blue);
