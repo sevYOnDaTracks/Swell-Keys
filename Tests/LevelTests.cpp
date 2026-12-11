@@ -821,12 +821,17 @@ void testEstimatorStreamed()
 constexpr float kMaxLoudnessSpreadDb = 8.0f;
 
 // (a)..(e) release their keys (and the pedal) at 1.5 s (2.5 s); (f)..(h) are (a), (c), (d) held through the whole
-// 3 s window: chords held long keep building up on some instruments (sustained partials, delay and reverb), so the
-// limiter works harder and longer than on the short gestures.
+// 3 s window, worst of kHeldRepeats repetitions: chords held long keep building up on some instruments (sustained
+// partials, delay and reverb), so the limiter works harder and longer than on the short gestures.
 enum Gesture { gChord, gCluster, gArpeggio, gChord100, gGlissando, gChordHeld, gArpeggioHeld, gChord100Held, gSingle, kGestures };
 const char* const gestureNames[kGestures] = { "(a) 10-note chord vel 127", "(b) 10-key cluster vel 127", "(c) pedalled 16-note arpeggio vel 127",
                                               "(d) 10-note chord vel 100", "(e) 20-note glissando vel 127", "(f) 10-note chord vel 127 held 3 s",
                                               "(g) pedalled arpeggio vel 127, pedal held 3 s", "(h) 10-note chord vel 100 held 3 s", "single C4 vel 127" };
+
+// Held gestures are played kHeldRepeats times in a row (the round robins move on between them) and the worst
+// repetition is kept: which sample of each key sounds changes how the partials of a long chord add up.
+constexpr int kHeldRepeats = 4;
+bool isHeldGesture (int g) { return g == gChordHeld || g == gArpeggioHeld || g == gChord100Held; }
 
 // The same gesture with its keys and pedal held to the end of the measuring window (no note-off, no pedal up).
 Events heldThroughWindow (const Events& ev)
@@ -1031,15 +1036,17 @@ InstrumentLevels measureInstrument (const juce::String& id)
     const auto& tp = truePeakMeter();
     const int window = 3 * kSr, gap = 4 * kSr;
     float deepest = 0;
-    for (int gi = 0; gi < kGestures; ++gi)
+    for (int step = 0; step < kGestures * kHeldRepeats; ++step)
     {
+        const int gi = step / kHeldRepeats;
+        if (step % kHeldRepeats > 0 && ! isHeldGesture (gi)) continue;
         auto events = gestureEvents (gi);
         events.push_back ({ window, juce::MidiMessage::controllerEvent (1, 64, 0) });
         events.push_back ({ window, juce::MidiMessage::allSoundOff (1) });
         a.takeLimiterMaxReductionDb();
         const auto limitedBefore = a.getLimitedSampleCount();
         const auto outA = renderProc (a, events, window + gap), outB = renderProc (b, events, window + gap);
-        auto& r = L.g[gi];
+        GestureResult r;
         size_t reducedFrom = 0, reducedTo = 0;
         if (! allFinite (outA) || ! allFinite (outB)) { L.error = "non-finite output"; continue; }
         const size_t end = (size_t) (window + a.getLatencySamples());
@@ -1079,6 +1086,10 @@ InstrumentLevels measureInstrument (const juce::String& id)
             L.distortion.gesture = gi;
             L.distortion.grDb = r.grDb;
         }
+        auto& w = L.g[gi];   // worst of the repetitions
+        w.inPeak = std::max (w.inPeak, r.inPeak); w.inTp = std::max (w.inTp, r.inTp);
+        w.outPeak = std::max (w.outPeak, r.outPeak); w.outTp = std::max (w.outTp, r.outTp);
+        w.grDb = std::max (w.grDb, r.grDb); w.grMs = std::max (w.grMs, r.grMs); w.gr01Ms = std::max (w.gr01Ms, r.gr01Ms);
     }
 
     // Dry, entering the limiter (b): the gestures outside the estimate, then the estimated ones at several host rates

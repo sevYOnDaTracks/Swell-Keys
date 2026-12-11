@@ -1,5 +1,76 @@
 # Swell Keys — rapport de tests
 
+## Niveaux de sortie : corrections après relecture du limiteur (11 décembre 2026)
+
+`SwellKeysTests` : **742 / 742** synthétiques, **907 / 907** sur `Banque & preset` (**848 / 848** en `--quick`) ; `SwellKeysHostTest` sur le VST3 compilé : 14 / 14. Les corrections du code (`OutputLimiter.h`, `PluginProcessor.cpp`, tests) sont arrivées en partie dans le commit 8326bf3, qui les a emportées pendant leur écriture ; ce commit-ci les complète.
+
+Défauts relevés par la relecture de 0fb0275, vérifiés un par un, corrigés avec un test de régression chacun (chaque
+test échoue sur l'ancien code, vérifié) :
+
+1. **Le relâchement lent (400 ms) ne s'enclenchait presque jamais, et dépendait de la fréquence
+   d'échantillonnage.** L'enveloppe lente monte de `held × chargeCoef` par échantillon (≈ 2,1e-5 × la réduction à
+   48 kHz, 1,04e-5 à 96 kHz) et était remise à 0 dès qu'elle passait sous 1e-5, y compris pendant sa charge : elle
+   ne pouvait se charger qu'au-delà d'environ 5,7 dB de réduction à 44,1 / 48 kHz et 28 dB à 96 kHz. Le test de
+   l'époque passait parce qu'il dépassait de 6 dB. Correction : la remise à 0 n'a lieu que pendant la décroissance.
+   Mesures (dépassement de 4 dB, réduction 100 / 400 ms après sa fin) :
+
+   | | 5 ms, avant | 1 s, avant | 5 ms, après | 1 s, après |
+   |---|---|---|---|---|
+   | 44,1 / 48 / 96 kHz | 0,66 / 0,002 dB | 0,66 / 0,00 dB | 0,66 / 0,031 dB | **1,86 / 0,83 dB** (identique aux trois fréquences) |
+
+   1 s à 12 dB au-dessus, 96 kHz : avant 1,41 / 0,00 dB (relâché en 50 ms), après 4,33 / 1,78 dB. Test : « slow
+   release charges at any depth, the same at 44.1, 48 and 96 kHz ».
+   Conséquence sur la bibliothèque : réductions maximales inchangées, mais elles durent plus longtemps — plus longue
+   durée au-dessus de 0,1 dB : (a) 1,1 → 1,6 s, (b) 1,1 → 1,3 s, (c) 2,2 → 3,0 s, (e) 1,6 → 2,4 s (toutes sur Uzi) ;
+   retour exact à l'unité (sortie de nouveau bit-exacte) 1,2 à 5,8 s après une réduction, 6,1 s au plus sur un geste
+   tenu 3 s (avant : 2,6 s au plus). Un dépassement bref laisse quelques centièmes de dB pendant ce temps (0,03 dB
+   400 ms après un dépassement de 5 ms à 4 dB).
+2. **Un dépassement de moins de 1e-5 (0,0001 dB) passait sans réduction** (la réduction requise était aussi remise
+   à 0 sous ce seuil) : des échantillons à plafond × (1 + 5e-6) sortaient à −0,99996 dBFS, et un dépassement d'un
+   ulp pouvait arrondir `1 − plafond / crête` à 0. Correction : la réduction requise n'est jamais remise à 0 tant
+   qu'elle est maintenue, et vaut au moins un epsilon float sur tout dépassement (la garde d'arrondi joue alors).
+   Test « tiny overs … never pass » : 40 / 40 échantillons au-dessus du plafond avant, 0 / 40 après (5e-6, 1 et
+   2 ulps). Inaudible, mais la garantie « aucun échantillon au-dessus du plafond » du code est maintenant vraie.
+3. **« −1 dBFS en crête vraie » était exagéré.** C'est un plafond en crête échantillon, avec une détection 4× qui
+   limite la plupart des crêtes inter-échantillons : sortie de la bibliothèque −0,92 dBTP au plus (Uzi, 0,08 dB
+   au-dessus de −1) ; synthétique 12 dB au-dessus du plafond : sinus près de Nyquist (0,40 à 0,48 fs, 44,1 / 48 /
+   96 kHz) −1,00 dBTP, mais bruit blanc pleine bande continu **+0,57 dBTP** (48 kHz ; +0,50 à 44,1, +0,41 à 96).
+   Commentaires du code, README et `LoadOptions` corrigés ; test « near-Nyquist sines and full-band noise … true
+   peak not guaranteed » qui affiche ces valeurs (échantillon ≤ −1 dBFS vérifié).
+4. **Statistique de réduction maximale du processeur** (`limiterMinGain`) : lecture puis écriture séparées sur le
+   fil audio, contre un `exchange` d'un autre fil : un minimum pouvait se perdre. Remplacé par
+   `fx::lowerAtomicTo` (compare-exchange, sans verrou). Test de stress (3 fils qui abaissent, 1 qui échange,
+   8 tours) : 4 / 8 tours exacts avec l'ancien schéma, 8 / 8 après. Ne sert qu'aux tests.
+5. **Les chiffres annoncés sous-estimaient la limitation quand les accords sont tenus plus de 1,5 s.** Nouveaux
+   gestes mesurés sur les 34 instruments, tenus jusqu'à la fin de la fenêtre de 3 s, chacun joué 4 fois de suite
+   (les round robins changent) en gardant le pire : (f) accord 10 notes v127 tenu 3 s : **3,80 dB** (Uzi, entrée
+   +2,8 dBFS ; relâché à 1,5 s : 3,1 dB, +1,9), 20 / 34 instruments réduits ; (g) arpège à la pédale v127, pédale
+   tenue 3 s : **5,10 dB** (Uzi, entrée **+4,0 dBFS**, au-dessus du plafond de +3,5 dBFS que l'estimation
+   suppose : l'estimation suit chaque geste 1,25 s), 18 / 34 ; (h) accord 10 notes v100 tenu 3 s : 0,28 dB au plus
+   (Phonia ; Uzi 0,3 dB arrondi ; Good vibes < 0,05 dB), **3 / 34** instruments (2 relâché à 1,5 s). La relecture
+   mesurait 3,86 / 5,08 / 0,83 dB sur Uzi : les deux premiers sont reproduits, pas le 0,83 dB à v100 (0,3 dB au
+   pire sur nos 4 répétitions ; la crête d'un accord tenu dépend des round robins joués). Tests : (f) et (g)
+   ≤ 5,5 dB, (h) ≤ 1 dB. La justification du +3,5 dBFS (« accord v100 presque intact ») reste vraie tenu 3 s dans
+   nos mesures, mais le fortissimo tenu perd jusqu'à 5,1 dB et non 4.
+
+**Non corrigé (choix ou limites, chiffres réels)** :
+
+- **Égalisation des volumes incomplète** (reconnu dans 0fb0275) : volume apparié 7,7 dB d'écart (−30,7 à −23,0) ;
+  note seule C4 rendue avec effets, 400 ms d'attaque : **15,8 dB** d'écart (−33,7 Energy à −17,9), 5,5 dB sur les
+  80 % centraux. La relecture mesure 9,2 dB « tel qu'entendu » (effets actifs, autre mesure, non reproduite ici)
+  contre 5,9 dB à cfdce9f (qui saturait jusqu'à +6,3 dBFS) et 10,5 dB à bd412c7 ; les quatre instruments les plus
+  percussifs restent 2,8 à 6,3 dB plus bas qu'à cfdce9f. Le réglage reste le choix +3,5 dBFS (tableau du choix
+  ci-dessous) : resserrer l'écart demande de laisser le limiteur agir en jeu normal.
+- L'estimation des gestes au chargement suit chaque geste 1,25 s : un accord ou un arpège tenu plus longtemps peut
+  entrer dans le limiteur au-dessus du plafond de +3,5 dBFS (+4,0 dBFS mesuré, point 5). Non recalibré ici (cela
+  changerait le niveau de tous les instruments) ; le limiteur le prend.
+- Contenu sous 25 Hz au-dessus du plafond : le maintien de 20 ms ne couvre plus une période, le gain ondule
+  (THD+N −48 dB à 20 Hz selon la relecture), conforme au « jusqu'à 25 Hz » documenté.
+- Échantillon non fini : il ressort une latence plus tard et la garde non-finie du processeur efface le bloc et
+  remet le limiteur à zéro (état récupéré).
+- Rien d'alloué, verrouillé ni journalisé dans `process()` (vérifié par la relecture) ; `prepare()` réalloue
+  correctement à chaque fréquence.
+
 ## Niveaux de sortie : plus fort, limiteur à anticipation (11 décembre 2026)
 
 `SwellKeysTests` : **738 / 738** synthétiques, **900 / 900** sur `Banque & preset` (**841 / 841** en `--quick`) ;

@@ -74,14 +74,21 @@ Résultats mesurés et défauts corrigés : `Documentation/TEST_REPORT.md`.
   dur) et plafonne le gain pour que cette crête reste à **+3,5 dBFS avant le limiteur**
   (`LoadOptions::maxLoudPlayingPeakDb`) : le limiteur retire ces quelques dB des attaques au lieu de baisser tout
   l'instrument. Les instruments à très forte crête (Classic marimba, Phonia, Energy, Cliquer) restent plus bas
-  (jusqu'à 7,7 dB sous les autres) : les monter davantage ferait agir le limiteur en jeu normal.
+  (volume apparié jusqu'à 7,7 dB sous les autres ; note seule C4 rendue avec effets : 15,8 dB d'écart entre la plus
+  faible et la plus forte, 5,5 dB sur les 80 % centraux) : les monter davantage ferait agir le limiteur en jeu
+  normal. L'égalisation reste donc incomplète.
 - **Limiteur à anticipation** en toute fin de chaîne (`Engine/Effects/OutputLimiter.h`) : plafond −1 dBFS en crête
-  vraie (détection suréchantillonnée 4×), anticipation de 1,5 ms (latence annoncée à l'hôte, qui la compense),
+  **échantillon** ; détection suréchantillonnée 4× qui limite aussi la plupart des crêtes inter-échantillons, mais
+  sans garantie en crête vraie (−0,92 dBTP au plus sur la bibliothèque, +0,6 dBTP sur du bruit blanc pleine bande
+  synthétique 12 dB au-dessus du plafond) ; anticipation de 1,5 ms (latence annoncée à l'hôte, qui la compense),
   rampe de gain douce, maintien 20 ms, relâchement adapté au programme (50 ms après une attaque, 400 ms si la
-  réduction dure), stéréo lié, aucune allocation. Sous le plafond il ne multiplie pas : sortie = entrée retardée,
-  au bit près. Mesuré sur les 34 instruments avec les effets par défaut : jamais d'action sur une note seule, rien ou
-  presque sur un accord de 10 notes à vélocité 100 (0,3 dB au plus, 2 instruments), 4 dB au plus sur les gestes
-  fortissimo à 10 notes, 5,1 dB sur un glissando de 20 notes ; sortie ≤ −1 dBFS en échantillon, ≤ −0,9 dBTP.
+  réduction dure, à toute profondeur et à toute fréquence d'échantillonnage), stéréo lié, aucune allocation. Sous
+  le plafond il ne multiplie pas : sortie = entrée retardée, au bit près (après une réduction, le retour exact à
+  l'unité prend 1,2 à 6 s, la réduction résiduelle étant alors de quelques centièmes de dB). Mesuré sur les 34
+  instruments avec les effets par défaut : jamais d'action sur une note seule ; accord de 10 notes à vélocité 100 :
+  0,3 dB au plus (2 instruments relâché à 1,5 s, 3 tenu 3 s) ; gestes fortissimo à 10 notes : 4,1 dB au plus
+  relâchés à 1,5 s, **5,1 dB** quand ils sont tenus 3 s (arpège à la pédale sur Uzi) ; 5,1 dB sur un glissando de
+  20 notes ; sortie ≤ −1 dBFS en échantillon, ≤ −0,92 dBTP.
 - Mesures avant / après pour les 34 instruments : `Documentation/TEST_REPORT.md`.
 
 ## La bibliothèque

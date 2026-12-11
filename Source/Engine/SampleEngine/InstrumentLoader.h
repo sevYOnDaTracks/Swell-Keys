@@ -20,8 +20,10 @@ struct LoadOptions
     float targetAttackRmsDb = -23.0f;       // reference loudness of a single note (calibrated, see Documentation/TEST_REPORT.md)
     float maxPeakAfterGainDb = -3.0f;       // never push the loudest single note above this (2 dB under the output limiter)
     // Nor the estimated peak of loud playing at velocity 127 (chords / clusters / arpeggios, see below), entering the
-    // output limiter (ceiling -1 dBTP, Engine/Effects/OutputLimiter.h): the limiter takes at most about 4 dB off
-    // those gestures, and nothing off a ten-note chord at velocity 100 on all but the most percussive instruments.
+    // output limiter (ceiling -1 dBFS sample peak, Engine/Effects/OutputLimiter.h): the limiter takes about 4 dB off
+    // those gestures released after 1.5 s, up to about 5 dB when they are held 3 s (sustained partials and effects
+    // keep building up), and at most a few tenths of a dB off a ten-note chord at velocity 100 (measured on 3 of 34
+    // instruments when held; see Documentation/TEST_REPORT.md).
     float maxLoudPlayingPeakDb = 3.5f;
     float maxGainDb = 12.0f;                // limits of the loudness correction
     bool trimLeadingSilence = true;         // start playback at the analysed onset (files untouched)

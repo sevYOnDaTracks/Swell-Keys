@@ -20,8 +20,8 @@ namespace swellkeys::fx
 //  - Detection: the samples and three points between each pair of samples (4x oversampled, 16-tap windowed-sinc
 //    interpolation), so most inter-sample peaks are limited too. It is a sample-peak ceiling with true-peak-aware
 //    detection, not a guaranteed true-peak ceiling: a 16-tap interpolator under-reads content close to Nyquist, so
-//    the output true peak can exceed -1 dBTP (measured: -0.92 dBTP at most on the real library, up to about 0 dBTP on
-//    full-band noise or sines near Nyquist). Both channels share one gain (the stereo image does not move).
+//    the output true peak can exceed -1 dBTP (measured: -0.92 dBTP at most on the real library; +0.6 dBTP on
+//    synthetic full-band white noise 12 dB over). Both channels share one gain (the stereo image does not move).
 //  - Hold 20 ms after the last over (the gain stays still through the cycles of a bass note down to 25 Hz), then a
 //    program-dependent release: fast (50 ms) after a short transient, slow (400 ms) once a reduction has lasted (an
 //    envelope that charges towards the held reduction with a 1 s time constant while it goes on, at any depth and
