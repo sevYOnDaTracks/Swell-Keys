@@ -6,8 +6,6 @@
 // functions shared by the voice and the Reverse page, so the page draws exactly what the voice will read.
 // See Documentation/PHASE5_DESIGN.md §1.
 //
-// SCAFFOLD STATE: computeSegment() returns an invalid segment (every voice plays Forward); package A implements it
-// together with the voice heads. playbackIncrement() is complete.
 namespace swellkeys::reverse
 {
 // Filled by the processor every block (VoiceManager::Settings::reverse), latched by a voice at note-on, except 'mix'
@@ -41,6 +39,20 @@ struct Segment
 // Source frames per host sample at note-on: sample rate ratio x 2^((playedKey - root - tune/100 + semis) / 12).
 double playbackIncrement (const SampleData&, const Zone&, int playedKey, float semis, double hostRate) noexcept;
 
-// The segment a voice started with these parameters reads (inc0 = playbackIncrement at note-on).
+// A segment shorter than this is invalid: the voice plays Forward (documented, not an error).
+inline constexpr double kMinSegmentFrames = 64.0;
+
+// The segment a voice started with these parameters reads (inc0 = playbackIncrement at note-on). See §1.1:
+//  window  = [startFrame, min (useful end, resident limit)) (useful end = usefulEndFrame when known, else endFrame;
+//            resident limit = endFrame in RAM, numFrames - 3 when streamed),
+//  segLo   = window start + Start % of the window (the attack point, where the reverse ends),
+//  segTop  = window start + End % (at least Start + 5 %),
+//  segHi   = min (segTop, segLo + length), length = Full (segTop - segLo), seconds or synced division, each in host
+//            time x hostRate x inc0 so the reverse lasts exactly that long.
+// The mode does not change the segment (Forward voices simply do not use it).
 Segment computeSegment (const SampleData&, const SampleReverseParams&, double inc0, double hostRate) noexcept;
+
+// Pieces of computeSegment, for the Reverse page and the tests.
+juce::int64 usefulEndOf (const SampleData&) noexcept;       // useful end actually used (endFrame when unknown)
+juce::int64 residentLimitOf (const SampleData&) noexcept;   // last frame a reverse head may reach (exclusive)
 }

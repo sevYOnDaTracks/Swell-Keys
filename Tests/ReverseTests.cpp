@@ -17,9 +17,8 @@ using namespace swellkeys;
 
 namespace
 {
-// Package A (Sample Reverse) makes the loader honour LoadOptions::reverseResidentSeconds. Until it is merged, R6 checks
-// the request path only and prints the residency check as pending; the integrator sets this to true after the merge.
-constexpr bool kLoaderHonoursReverseResidency = false;
+// Package A (Sample Reverse) makes the loader honour LoadOptions::reverseResidentSeconds (set to true by package A).
+constexpr bool kLoaderHonoursReverseResidency = true;
 
 bool waitUntil (std::function<bool()> cond, int ms)
 {
@@ -543,9 +542,10 @@ void runReverseTests (const juce::File& libraryRoot, bool quick)
     auto base = testTempFolder().getChildFile ("swellkeys-reverse-tests");
     base.deleteRecursively();
     auto lib = base.getChildFile ("Library");
-    // Long steady tones: long enough to stream with 'always' (preload 8192 frames).
-    const bool written = writeTone (lib.getChildFile ("Keys/Long Tone/Long Tone C4.wav"), 48, 6.0)
-                      && writeTone (lib.getChildFile ("Keys/Long Tone/Long Tone C5.wav"), 60, 6.0);
+    // Long steady tones: long enough to stream with 'always' (preload 8192 frames), also in the reverse-resident version
+    // (8 s resident after the start: a shorter sample is then entirely in RAM and streams nothing).
+    const bool written = writeTone (lib.getChildFile ("Keys/Long Tone/Long Tone C4.wav"), 48, 10.0)
+                      && writeTone (lib.getChildFile ("Keys/Long Tone/Long Tone C5.wav"), 60, 10.0);
     check (written, "synthetic library written");
     const auto savedSupport = paths::supportFolder();
     paths::setSupportFolderOverride (base.getChildFile ("Support"));
