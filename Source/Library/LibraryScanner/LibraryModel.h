@@ -36,7 +36,9 @@ struct SampleEntry
 
 struct InstrumentEntry
 {
-    juce::String id;                // relative folder path, e.g. "Keys/Classic Rhodes" : stable preset identifier
+    // Stable identifier. Main library: the relative folder path ("Keys/Classic Rhodes").
+    // Imported library with label L: "+L/" + relative folder path ("+My Bank/Keys/Wurli").
+    juce::String id;
     juce::String folderName, displayName;
     juce::String categoryFolder, categoryDisplay;
     juce::String subPath;           // folders between the category and the instrument ("" for this library)
@@ -50,6 +52,28 @@ struct InstrumentEntry
     int lowestRoot = 127, highestRoot = 0;
     juce::Array<int> velocityLayers;      // distinct layer velocities, ascending
     int maxRoundRobin = 1;
+    int rootIndex = 0;                    // index into LibraryModel::roots (0 = main library)
+    juce::File libraryRoot;               // folder the sample paths are relative to
+    juce::StringArray missingFiles;       // relative paths known from the previous scan that are gone from the disk
+};
+
+// One library folder: the main one (label "") or an imported one (Import Library).
+struct LibraryRoot
+{
+    juce::File folder;
+    juce::String label;                   // "" for the main library; unique, fixed at import, kept on relocate
+    bool available = false;               // folder exists (disk plugged in)
+    int instrumentCount = 0, sampleCount = 0;
+    juce::int64 totalBytes = 0;
+    juce::String idPrefix() const { return label.isEmpty() ? juce::String() : "+" + label + "/"; }
+};
+
+// A preset file shipped inside a library folder (read only, never modified).
+struct LibraryPresetFile
+{
+    int rootIndex = 0;
+    juce::String relativePath;            // relative to the root folder
+    juce::File file;
 };
 
 struct CategoryEntry
@@ -60,7 +84,10 @@ struct CategoryEntry
 
 struct LibraryModel
 {
-    juce::File root;
+    juce::File root;                       // main library folder (roots[0].folder when roots is not empty)
+    std::vector<LibraryRoot> roots;        // main library first, then imported ones in import order
+    std::vector<LibraryPresetFile> presetFiles;   // *.skpreset found in the libraries
+    juce::StringArray missingFiles;        // "instrumentId: relative/path.wav" for every missing sample
     std::vector<CategoryEntry> categories;  // sorted by display name
     std::vector<InstrumentEntry> instruments;
     juce::int64 totalBytes = 0;

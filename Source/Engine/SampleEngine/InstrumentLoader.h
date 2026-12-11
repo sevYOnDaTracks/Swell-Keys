@@ -6,8 +6,15 @@
 
 namespace swellkeys
 {
+enum class StreamingMode { off, automatic, always };
+
 struct LoadOptions
 {
+    // Disk streaming (see Documentation/PHASE3_DESIGN.md §5). Looped samples always stay fully in RAM.
+    StreamingMode streaming = StreamingMode::automatic;
+    int preloadFrames = 65536;                          // frames kept in RAM from each sample's playback start
+    juce::int64 streamAboveBytes = (juce::int64) 512 * 1024 * 1024;   // automatic: stream instruments bigger than this (decoded)
+
     int maxStretchSemitones = 24;           // keys beyond the sampled range are transposed this far at most
     bool loudnessMatch = true;              // bring every instrument to the same attack loudness
     float targetAttackRmsDb = -25.0f;       // reference loudness of a single note (calibrated, see docs)

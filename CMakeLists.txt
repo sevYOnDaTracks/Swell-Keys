@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(SwellKeys VERSION 0.1.0 LANGUAGES C CXX)
+project(SwellKeys VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -87,11 +87,15 @@ set(SWELL_KEYS_SOURCES
     Source/Engine/SampleEngine/SampleAnalysis.cpp
     Source/Engine/VoiceManager/Voice.cpp
     Source/Engine/VoiceManager/VoiceManager.cpp
+    Source/Engine/Streaming/DiskStreamer.cpp
     Source/Library/LibraryScanner/WavMetadata.cpp
     Source/Library/LibraryScanner/LibraryScanner.cpp
     Source/Library/LibraryIndexer/LibraryIndex.cpp
     Source/Library/Metadata/DisplayNames.cpp
     Source/Library/LibraryService.cpp
+    Source/Library/PresetManager/Preset.cpp
+    Source/Library/PresetManager/UserData.cpp
+    Source/Library/PresetManager/PresetManager.cpp
     Source/UI/Theme/SwellKeysLook.cpp
     Source/UI/Components/KeyboardPanel.cpp
     Source/UI/Components/BrowserPanel.cpp
@@ -114,7 +118,7 @@ if(SWELL_BUILD_TESTS)
     enable_testing()
     # Offline engine tests: library scan, mapping, voices, sustain, stealing, state, renders.
     juce_add_console_app(SwellKeysTests PRODUCT_NAME "SwellKeysTests")
-    target_sources(SwellKeysTests PRIVATE Tests/EngineTests.cpp)
+    target_sources(SwellKeysTests PRIVATE Tests/EngineTests.cpp Tests/PresetTests.cpp Tests/LibraryTests.cpp Tests/StreamingTests.cpp)
     target_include_directories(SwellKeysTests PRIVATE "${SWELL_JUCE_DIR}/modules")
     target_compile_definitions(SwellKeysTests PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1)
     target_link_libraries(SwellKeysTests PRIVATE SwellKeys SwellKeysAssets)

@@ -8,12 +8,13 @@
 #include "Engine/SampleEngine/InstrumentLoader.h"
 #include "Engine/SampleEngine/SampleAnalysis.h"
 #include "Utilities/AppPaths.h"
+#include "TestCommon.h"
 
 #if JUCE_MAC
  #include <CoreFoundation/CoreFoundation.h>
 #endif
 // Lets queued JUCE messages (async updates, change broadcasts) run, without a modal loop.
-static void pumpMessages (int ms)
+void pumpMessages (int ms)
 {
    #if JUCE_MAC
     CFRunLoopRunInMode (kCFRunLoopDefaultMode, ms / 1000.0, false);
@@ -28,13 +29,13 @@ using namespace swellkeys;
 static int passed = 0, failed = 0;
 static juce::StringArray failures;
 
-static void check (bool ok, const juce::String& what, const juce::String& detail = {})
+void check (bool ok, const juce::String& what, const juce::String& detail)
 {
     if (ok) ++passed; else { ++failed; failures.add (what + (detail.isNotEmpty() ? " -> " + detail : juce::String())); }
     std::cout << (ok ? "  [ok]   " : "  [FAIL] ") << what << (detail.isNotEmpty() ? "  (" + detail + ")" : juce::String()) << std::endl;
 }
 
-static void section (const juce::String& s) { std::cout << "\n== " << s << std::endl; }
+void section (const juce::String& s) { std::cout << "\n== " << s << std::endl; }
 
 //==============================================================================
 // Synthetic material
@@ -832,6 +833,14 @@ int main (int argc, char* argv[])
     testRegressions();
 
     juce::File root (args.isEmpty() ? juce::SystemStats::getEnvironmentVariable ("SWELL_KEYS_LIBRARY", {}) : args[0]);
+    // Phase 3 work packages: synthetic tests always run, library tests only when 'root' is a folder.
+    {
+        const auto libraryOrNone = root.isDirectory() ? root : juce::File();
+        runPresetTests (libraryOrNone, quick);
+        runLibraryTests (libraryOrNone, quick);
+        runStreamingTests (libraryOrNone, quick);
+        paths::setLibraryRootOverride ({});
+    }
     if (root.isDirectory())
     {
         paths::setLibraryRootOverride (root);
