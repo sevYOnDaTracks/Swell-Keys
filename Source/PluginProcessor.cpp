@@ -409,6 +409,7 @@ void SwellKeysProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     scratchSize = juce::jmax (samplesPerBlock, 4096);
     scratch.calloc ((size_t) scratchSize * 2);
     effects.prepare (sampleRate);   // allocates every effect buffer for this rate; tails cleared, both effects asleep
+    outputLimiter.prepare (sampleRate);
     reverbRunning = false;
     delayRunning = false;
     keyboardState.reset();
@@ -418,6 +419,7 @@ void SwellKeysProcessor::releaseResources()
 {
     voices.resetImmediately();
     effects.reset();
+    outputLimiter.reset();
     reverbRunning = false;
     delayRunning = false;
 }
@@ -604,7 +606,7 @@ void SwellKeysProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     const bool unlocked = licence->isUnlocked();
     if (! unlocked)
     {
-        if (wasUnlocked) { voices.resetImmediately(); effects.reset(); }
+        if (wasUnlocked) { voices.resetImmediately(); effects.reset(); outputLimiter.reset(); }
         reverbRunning = false;
         delayRunning = false;
         wasUnlocked = false;
@@ -651,6 +653,12 @@ void SwellKeysProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         buffer.applyGain (masterGain.getTargetValue());
     masterGain.skip (numSamples);
 
+    // Safety limiter, last: idle and bit-exact unless a sample would go above -0.3 dBFS (extreme cases only, the
+    // instrument levels keep loud playing below -2 dBFS).
+    if (limiterEnabled.load (std::memory_order_relaxed))
+        if (const int limited = outputLimiter.process (buffer.getWritePointer (0), buffer.getNumChannels() >= 2 ? buffer.getWritePointer (1) : nullptr, numSamples))
+            limitedSamples.fetch_add (limited, std::memory_order_relaxed);
+
     // Safety: a non-finite sample would poison the host's mix bus (checked per sample: min/max based
     // magnitude functions can skip NaN).
     float pl = 0.0f, pr = 0.0f;
@@ -668,6 +676,7 @@ void SwellKeysProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         buffer.clear();
         voices.resetImmediately();
         effects.reset();
+        outputLimiter.reset();
         peakL = 0; peakR = 0;
     }
     else

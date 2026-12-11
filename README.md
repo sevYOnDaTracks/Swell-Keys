@@ -20,6 +20,7 @@ Tools/uninstall.sh [--all]                                         # --all : ré
 Autres outils (dans `build/…_artefacts/Release/`) :
 
 - `SwellKeysTests <bibliothèque> [--quick] [--report fichier.md]` — tests du moteur (synthétiques + vraie bibliothèque).
+  `--level-only` : seulement les niveaux de sortie (tableau par instrument : accords, clusters, arpèges, limiteur).
 - `SwellKeysTests <bibliothèque> --screenshots Tests/out/screenshots` — captures PNG 1440×810 de l'interface (vue
   principale, favoris, recherche, Library & Settings, fenêtre Save As, `art-*.png` : chaque illustration dans le
   bandeau et les vignettes du navigateur) avec la vraie bibliothèque ; presets et
@@ -52,6 +53,17 @@ Résultats mesurés et défauts corrigés : `Documentation/TEST_REPORT.md`.
 - Projet DAW (état v2) : paramètres du projet (jamais remplacés par ceux du preset), clé, nom et valeurs du preset
   (pour « EDITED » et Reset). Les projets de la phase 2 (v1) sont migrés vers le preset de leur instrument. Un projet
   enregistré avant l'arrivée des effets les rouvre éteints (le mix ne change pas).
+
+## Niveau de sortie
+
+- Égalisation : chaque instrument est amené au même volume d'attaque (note seule, −25 dB RMS, médiane du médium),
+  **sauf si cela le ferait saturer en jeu fort**. Au chargement, le plugin estime à partir des samples la crête
+  d'accords à deux mains, de clusters de 10 touches et d'arpèges à la pédale joués à vélocité 127, et baisse le gain
+  pour qu'elle reste à −2 dBFS (≈ 80 ms par instrument, aucun nom codé en dur). Les instruments à forte crête
+  (maillets, plucks) sonnent donc plus bas sur une note seule que les pianos : c'est le prix d'aucune saturation.
+- Limiteur de sécurité en toute fin de chaîne (plafond −0,3 dBFS, latence 0) : inactif et bit-exact en jeu normal,
+  il ne sert que dans les cas extrêmes (20 notes fortissimo avec le volume master à +6 dB).
+- Mesures avant / après pour les 34 instruments : `Documentation/TEST_REPORT.md`.
 
 ## La bibliothèque
 
@@ -93,11 +105,12 @@ Source/
   PluginProcessor      MIDI, rendu par segments, passage d'instrument sans verrou, presets, état v2, licence
   PluginEditor         interface 1440×810 vectorielle mise à l'échelle (60–150 %), barre de preset, menu Save
   Engine/SampleMapping NoteNames (noms de fichiers), KeyMap (plages de touches / vélocités / round robin)
-  Engine/SampleEngine  Instrument (audio en RAM, 16 bits conservés), InstrumentLoader, SampleAnalysis (début, niveau, YIN)
+  Engine/SampleEngine  Instrument (audio en RAM, 16 bits conservés), InstrumentLoader (égalisation, marge), SampleAnalysis (début, niveau, YIN)
   Engine/VoiceManager  Envelope (ADSR lin/exp), Voice (Hermite 4 points), VoiceManager (polyphonie, vol de voix, pédale)
   Library/             LibraryScanner, WavMetadata, LibraryIndex (cache JSON), DisplayNames, LibraryService (thread partagé),
                        PresetManager (presets, favoris, récents, tags)
   Engine/Streaming     DiskStreamer (lecture disque des longs samples, rendu hors ligne exact)
+  Engine/Effects       Delay, Reverb (EffectsChain), OutputLimiter (sécurité de sortie, bit-exact au repos)
   Parameters/          paramètres automatisables à identifiants stables
   UI/                  thème Swell Keys (LookAndFeel), navigateur de presets, page Library & Settings, fenêtres
                        asynchrones (aucune boucle modale), clavier, vu-mètre, Illustrations (images par nom + cache)

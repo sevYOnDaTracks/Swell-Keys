@@ -3,6 +3,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "Engine/VoiceManager/VoiceManager.h"
 #include "Engine/Effects/EffectsChain.h"
+#include "Engine/Effects/OutputLimiter.h"
 #include "Library/LibraryService.h"
 #include "Library/PresetManager/PresetManager.h"
 #include "Parameters/Parameters.h"
@@ -78,6 +79,10 @@ public:
     // Peak since the last call (the UI meter consumes it, so a single reader is assumed).
     float takePeak (int channel) noexcept { return channel == 0 ? peakL.exchange (0.0f) : peakR.exchange (0.0f); }
     bool isSustainDown() const noexcept { return sustainDown.load(); }
+    // Safety limiter at the very end of the output (Engine/Effects/OutputLimiter.h): samples it has reduced since
+    // the processor was created (0 in normal playing). Switching it off is for the tests only (comparisons).
+    juce::int64 getLimitedSampleCount() const noexcept { return limitedSamples.load(); }
+    void setOutputLimiterEnabled (bool on) noexcept { limiterEnabled = on; }
     float getPitchBendSemis() const noexcept { return bendDisplay.load(); }
     double getCurrentSampleRate() const noexcept { return currentRate.load(); }
     int getCurrentBlockSize() const noexcept { return currentBlock.load(); }
@@ -152,6 +157,9 @@ private:
         std::atomic<float>* dlyWidth = nullptr;
     } fxp;
     swellkeys::fx::EffectsChain effects;
+    swellkeys::fx::OutputLimiter outputLimiter;
+    std::atomic<bool> limiterEnabled { true };
+    std::atomic<juce::int64> limitedSamples { 0 };
     std::atomic<double> hostBpm { 120.0 };
     std::atomic<bool> reverbRunning { false }, delayRunning { false };
 

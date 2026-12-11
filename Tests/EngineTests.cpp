@@ -1625,6 +1625,8 @@ int main (int argc, char* argv[])
     args.removeString ("--quick");
     const bool fxOnly = args.contains ("--fx-only");   // only the effect tests (e.g. under a sanitizer)
     args.removeString ("--fx-only");
+    const bool levelOnly = args.contains ("--level-only");   // only the output level tests (Tests/LevelTests.cpp)
+    args.removeString ("--level-only");
     juce::String reportPath;
     for (int i = 0; i < args.size(); ++i) if (args[i] == "--report") { reportPath = args[i + 1]; args.removeRange (i, 2); break; }
     juce::String screenshotPath;
@@ -1657,6 +1659,18 @@ int main (int argc, char* argv[])
         return failed == 0 ? 0 : 1;
     }
 
+    if (levelOnly)
+    {
+        juce::File root (args.isEmpty() ? juce::SystemStats::getEnvironmentVariable ("SWELL_KEYS_LIBRARY", {}) : args[0]);
+        runLevelTests (root.isDirectory() ? root : juce::File(), quick);
+        support.deleteRecursively();
+        userPresets.deleteRecursively();
+        testTempFolder().deleteRecursively();
+        std::cout << "\n" << passed << " passed, " << failed << " failed\n";
+        for (auto& f : failures) std::cout << "  FAILED: " << f << "\n";
+        return failed == 0 ? 0 : 1;
+    }
+
     if (fxOnly)
     {
         juce::File root (args.isEmpty() ? juce::SystemStats::getEnvironmentVariable ("SWELL_KEYS_LIBRARY", {}) : args[0]);
@@ -1683,6 +1697,7 @@ int main (int argc, char* argv[])
         runStreamingTests (libraryOrNone, quick);
         runFxTests (libraryOrNone, quick);
         runIllustrationTests (libraryOrNone, quick);
+        runLevelTests (libraryOrNone, quick);
         paths::setLibraryRootOverride ({});
     }
     testPresetsInProcessor();

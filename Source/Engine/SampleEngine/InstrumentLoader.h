@@ -19,6 +19,7 @@ struct LoadOptions
     bool loudnessMatch = true;              // bring every instrument to the same attack loudness
     float targetAttackRmsDb = -25.0f;       // reference loudness of a single note (calibrated, see docs)
     float maxPeakAfterGainDb = -6.0f;       // never push the loudest note above this
+    float maxLoudPlayingPeakDb = -2.0f;     // nor the estimated peak of loud chords / clusters / arpeggios (see below)
     float maxGainDb = 12.0f;                // limits of the loudness correction
     bool trimLeadingSilence = true;         // start playback at the analysed onset (files untouched)
 };
@@ -39,6 +40,13 @@ struct LoadResult
 // 'cancel' is polled between files; 'progress' receives 0..1.
 LoadResult loadInstrument (const InstrumentEntry& entry, const juce::File& libraryRoot, const LoadOptions&,
                            std::function<bool()> cancel, std::atomic<float>* progress);
+
+// Peak (dBFS, before the level gain) of loud playing estimated from the decoded samples: short renders at velocity
+// 127 of two-hand chords, ten-key clusters in the middle register and pedalled arpeggios, through the key map (round
+// robins, layers) with the default envelope. Streamed samples are read past their resident part from their files
+// (loader thread only), so RAM, streamed and cached loads agree. Deterministic, a few tens of milliseconds.
+// -150 if nothing sounds.
+float estimateLoudPlayingPeakDb (const Instrument&);
 
 // Decoded size in RAM of every sample of the entry if nothing were streamed (from the scanned headers).
 juce::int64 estimateDecodedBytes (const InstrumentEntry&);

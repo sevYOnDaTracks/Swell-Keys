@@ -1,5 +1,93 @@
 # Swell Keys — rapport de tests
 
+## Niveaux de sortie : plus aucune saturation en jeu fort (11 décembre 2026)
+
+`SwellKeysTests` : **719 / 719** synthétiques, **869 / 869** sur `Banque & preset` (**811 / 811** en `--quick`).
+Nouveau fichier `Tests/LevelTests.cpp` (`SwellKeysTests <bibliothèque> --level-only` le lance seul).
+
+**Mesure avant correction** (processeur, paramètres par défaut, vélocité 127, sensibilité par défaut, chaque
+instrument de la bibliothèque, sec puis avec ses effets légers) : 21 instruments sur 34 atteignaient −1 dBFS ou plus,
+pas seulement le marimba. Le pire : Classic marimba **+6,1 dBFS** sur un cluster, Phonia +5,6, Energy +4,8 sur
+l'accord. Cause : l'égalisation de volume amène la note seule à −25 dB RMS et ne limitait que la crête de la note
+la plus forte (−6 dBFS) ; dix attaques simultanées s'additionnent (presque en phase pour les maillets et les plucks).
+
+**Correction** (`InstrumentLoader`, sans aucun nom d'instrument) : au chargement, `estimateLoudPlayingPeakDb` rend
+brièvement, à partir des samples eux-mêmes, ce qu'un pianiste joue fort : accords à deux mains majeurs et mineurs
+sur toutes les fondamentales de deux octaves, clusters de 10 touches partout dans le médium, arpèges de 16 notes
+à la pédale (un toutes les 40 ms), 1,25 s chacun, à vélocité 127, par le key map (couches, round robins) avec
+l'attaque minimale de l'enveloppe. Le gain de l'instrument est plafonné pour que ce pic estimé reste à −2 dBFS
+(`LoadOptions::maxLoudPlayingPeakDb`). Validation : sur les gestes exacts des tests, l'estimation tombe à 0,1 dB
+près du rendu du plugin pour les 34 instruments. Déterministe, 81 ms en moyenne par instrument (133 ms au plus),
+aucune nouvelle valeur dans l'index : l'estimation lit les samples décodés (et, pour un sample streamé, la suite
+de son fichier sur le thread de chargement), donc le format de `LibraryIndex.json` ne change pas et le résultat
+est identique en RAM, en streaming (quel que soit le préchargement) et avec l'analyse en cache (testé).
+
+Gestes mesurés : (a) accord de 10 notes à deux mains (celui de `FxTests`), (b) cluster C4–A4, (c) arpège de 16
+notes, une toutes les 50 ms, pédale tenue, (d) une note seule (C4). Crêtes en dBFS, **en gras : −1 dBFS ou plus**.
+« Volume apparié » = RMS d'attaque médiane des notes du médium après le gain (ce que l'égalisation règle).
+
+| Instrument | Gain (dB) | Volume apparié (dB RMS) | (a) accord 10 notes | (b) cluster 10 touches | (c) arpège pédale 16 notes | (d) note seule | pire (a–c) avec effets |
+|---|---|---|---|---|---|---|---|
+| Keys/Classic Rhodes | −1,6 → −4,3 | −25,0 → −27,6 | −3,6 → −6,3 | −1,8 → −4,5 | −1,3 → −3,9 | −15,9 → −18,6 | **−0,7** → −3,5 |
+| Keys/Duo | −4,6 → −9,1 | −25,0 → −29,6 | −1,9 → −6,5 | **1,2** → −3,3 | −3,0 → −7,5 | −13,1 → −17,6 | **1,2** → −3,3 |
+| Keys/Energy | 8,7 → −0,1 | −25,3 → −34,0 | **4,8** → −3,9 | −3,6 → −12,4 | −2,4 → −11,1 | −19,2 → −28,0 | **4,8** → −3,9 |
+| Keys/Good vibes | 1,7 → −1,4 | −25,0 → −28,1 | **0,5** → −2,7 | −4,3 → −7,4 | −3,8 → −7,0 | −16,7 → −19,8 | **0,5** → −2,7 |
+| Keys/Guitaret | −0,1 → −4,1 | −25,0 → −29,0 | **−0,1** → −4,1 | −3,9 → −7,9 | **−0,2** → −4,2 | −16,1 → −20,1 | **0,5** → −3,5 |
+| Keys/Lizard Keys | −1,7 → −4,7 | −29,0 → −32,0 | −3,9 → −6,9 | −7,8 → −10,9 | −2,0 → −5,0 | −21,7 → −24,7 | −2,1 → −5,0 |
+| Keys/Motioned | 5,3 → 1,5 | −25,0 → −28,8 | −1,6 → −5,4 | −1,7 → −5,4 | −1,9 → −5,6 | −14,8 → −18,6 | −1,5 → −5,3 |
+| Keys/Retrospective | −1,5 → −5,3 | −25,0 → −28,8 | −2,4 → −6,2 | **−0,0** → −3,8 | −3,8 → −7,6 | −17,1 → −20,9 | **−0,0** → −3,8 |
+| Keys/Sky Rhodes | −1,4 → −2,1 | −25,0 → −25,7 | −4,1 → −4,8 | −3,8 → −4,5 | −2,4 → −3,1 | −19,2 → −19,9 | −2,4 → −3,2 |
+| Keys/Steamy | −3,4 → −6,3 | −25,0 → −28,0 | −2,4 → −5,4 | −1,7 → −4,7 | −4,4 → −7,4 | −18,9 → −21,8 | −1,6 → −4,6 |
+| Organ/Church | −2,3 → −4,4 | −25,0 → −27,1 | −3,2 → −5,3 | −2,0 → −4,1 | **−0,9** → −3,0 | −15,0 → −17,1 | **−1,0** → −3,0 |
+| Organ/Organic | −7,2 → −9,1 | −25,0 → −26,9 | −3,2 → −5,1 | −2,0 → −3,9 | −1,3 → −3,3 | −13,7 → −15,6 | −1,4 → −3,2 |
+| Organ/The Good One | −5,6 → −10,4 | −25,0 → −29,8 | −5,0 → −9,8 | −2,5 → −7,3 | **0,4** → −4,4 | −16,2 → −21,0 | **0,4** → −4,3 |
+| Percusive/Celeste | −2,1 → −6,8 | −25,0 → −29,6 | −1,8 → −6,4 | −1,6 → −6,2 | **−0,6** → −5,3 | −12,3 → −17,0 | **−0,7** → −5,6 |
+| Percusive/Celestial | 1,7 → −1,4 | −25,0 → −28,1 | −2,7 → −5,8 | **−1,0** → −4,1 | −1,1 → −4,2 | −13,2 → −16,3 | **−0,9** → −4,0 |
+| Percusive/Clavinet | −3,9 → −8,5 | −25,0 → −29,6 | −1,3 → −6,0 | −1,5 → −6,1 | −2,1 → −6,7 | −15,1 → −19,7 | −1,3 → −6,0 |
+| Percusive/Long Notes | −2,9 → −3,1 | −25,0 → −25,3 | −5,3 → −5,5 | −5,1 → −5,4 | −1,7 → −2,0 | −18,3 → −18,6 | −1,6 → −1,9 |
+| Percusive/Old Marimba | −5,1 → −9,2 | −28,3 → −32,5 | −2,5 → −6,7 | **1,2** → −3,0 | −6,0 → −10,1 | −12,2 → −16,3 | **1,2** → −3,0 |
+| Percusive/Uzi | 6,1 → 1,1 | −25,0 → −29,9 | **1,0** → −3,9 | **0,9** → −4,1 | **2,1** → −2,8 | −12,2 → −17,2 | **2,3** → −2,6 |
+| Piano/Cinematic | −1,3 → −5,5 | −25,0 → −29,1 | −2,8 → −7,0 | **−0,7** → −4,8 | −3,2 → −7,4 | −15,5 → −19,7 | **−0,4** → −4,5 |
+| Piano/Damped | 2,8 → −0,1 | −25,0 → −27,9 | −3,0 → −5,9 | −1,2 → −4,1 | −3,1 → −6,0 | −15,1 → −18,0 | −1,5 → −4,4 |
+| Piano/Dreams | −2,5 → −6,4 | −25,0 → −28,9 | −4,4 → −8,4 | −3,1 → −7,0 | −1,9 → −5,8 | −15,8 → −19,7 | −1,8 → −5,6 |
+| Piano/Eternal | −2,9 → −5,4 | −25,0 → −27,5 | −2,4 → −5,0 | −3,9 → −6,4 | **−0,9** → −3,4 | −13,9 → −16,4 | **−1,0** → −3,8 |
+| Piano/Felt | 11,4 → 9,3 | −25,0 → −27,1 | −3,5 → −5,6 | −3,7 → −5,7 | −2,8 → −4,9 | −15,9 → −18,0 | −2,5 → −4,6 |
+| Piano/Old School | −3,7 → −7,8 | −25,0 → −29,2 | **0,7** → −3,4 | −1,3 → −5,4 | −3,0 → −7,1 | −12,6 → −16,8 | **0,5** → −3,6 |
+| Piano/Purify | 6,7 → 4,0 | −25,0 → −27,7 | −1,4 → −4,1 | **−0,8** → −3,4 | −3,5 → −6,2 | −14,4 → −17,1 | **−0,8** → −3,4 |
+| Piano/Space | −7,2 → −8,1 | −25,0 → −25,9 | −3,2 → −4,0 | −3,8 → −4,7 | −4,8 → −5,7 | −16,7 → −17,5 | −3,2 → −4,0 |
+| Piano/Undistingurshed | −4,4 → −6,1 | −25,0 → −26,7 | −4,7 → −6,4 | −2,2 → −3,9 | −3,5 → −5,2 | −16,1 → −17,7 | −2,5 → −4,2 |
+| Plucks/Classic marimba | 0,5 → −10,7 | −25,0 → −36,2 | **3,9** → −7,3 | **6,1** → −5,1 | −3,2 → −14,3 | −12,4 → −23,6 | **6,1** → −5,1 |
+| Plucks/Cliquer | −3,7 → −12,1 | −25,0 → −33,4 | **2,7** → −5,7 | **−1,0** → −9,4 | −2,7 → −11,1 | −10,7 → −19,1 | **2,7** → −5,7 |
+| Plucks/Dirt | −10,2 → −11,7 | −25,0 → −26,5 | −1,8 → −3,2 | −3,9 → −5,4 | −4,4 → −5,9 | −19,8 → −21,3 | −1,8 → −3,2 |
+| Plucks/Marimba | −4,8 → −10,8 | −25,0 → −31,0 | −1,8 → −7,8 | **2,5** → −3,6 | −2,8 → −8,8 | −11,2 → −17,2 | **2,5** → −3,6 |
+| Plucks/Metal | −6,9 → −13,7 | −25,0 → −31,8 | **1,5** → −5,3 | **0,8** → −6,0 | −4,1 → −10,9 | −11,3 → −18,1 | **1,5** → −5,3 |
+| Plucks/Phonia | −4,9 → −13,3 | −26,4 → −34,8 | **5,6** → −2,8 | **2,4** → −6,0 | −3,3 → −11,7 | −7,6 → −16,0 | **5,6** → −2,8 |
+
+Après correction, la crête la plus haute de toute la bibliothèque est −1,9 dBFS (Long Notes, arpège avec effets).
+Les effets légers ajoutent au plus +1,0 dB de crête (Felt, accord). Le limiteur de sortie n'agit dans aucun de ces
+gestes (0 échantillon limité, testé).
+
+**Prix de la correction : l'égalisation de volume.** Ne pas saturer sur 10 notes fortissimo coûte du niveau à
+presque tous les instruments (un seul, Long Notes, n'avait que 0,3 dB à rendre ; le cas « instrument qui a de la
+marge » est testé sur un instrument synthétique, gain inchangé). Volume apparié : avant **−29,0 à −25,0 dB RMS**
+(4,0 dB d'écart, médiane −25,0), après **−36,2 à −25,3 dB RMS** (10,9 dB d'écart, médiane −28,8, 80 % central dans
+6,9 dB). Note seule C4 mesurée au rendu : avant −29,7 à −19,7 dB RMS (10,0 dB), après −38,4 à −22,8 (15,6 dB). Chaque
+instrument plafonné est exactement à la limite de −2 dBFS : il est aussi fort qu'il peut l'être sans saturer. Les
+instruments à forte crête paient le plus (Classic marimba −11,2 dB, Energy −8,8, Cliquer et Phonia −8,4). Réglage
+unique si le propriétaire préfère un autre compromis : `maxLoudPlayingPeakDb` (−2 dBFS) ou les gestes estimés.
+
+**Limiteur de sécurité en sortie** (`Engine/Effects/OutputLimiter.h`, tout à la fin, après le volume master) :
+ajouté parce qu'il aide réellement dans les cas extrêmes et ne change rien au jeu normal. 20 notes fortissimo,
+volume master +6 dB, effets allumés : sans lui, les 34 instruments dépassent 0 dBFS (+0,1 à +6,6 dBFS) ; avec lui,
+jamais au-dessus de −0,3 dBFS. Latence 0 (un instrument ne doit pas retarder le clavier), gain stéréo lié, attaque
+instantanée, retour exponentiel (0,15 s), aucune allocation ni verrou. Au repos il ne multiplie même pas :
+**bit-exact** sous −0,3 dBFS (testé sur du bruit à −0,31 dBFS avec des blocs aléatoires, et sur les 34 instruments
+réels : 0 échantillon limité). Limites assumées : sans anticipation, les quelques échantillons qui montent au-dessus
+du plafond avant que le gain soit posé sont tenus au plafond ; crêtes inter-échantillons non mesurées (pas de
+suréchantillonnage), d'où le plafond à −0,3 dBFS. Un défaut trouvé par les tests en l'écrivant : un retour calculé
+comme `1 − (1 − g) × coef` en float se bloquait à quelques ulps sous 1 (plus jamais bit-exact) ; le gain est
+maintenant gardé sous forme de réduction.
+
 ## Illustrations + effets légers par défaut (11 décembre 2026, commit 324c0c4)
 
 Validation finale sur main : `SwellKeysTests` **702 / 702** synthétiques, **812 / 812** sur `Banque & preset` ;
@@ -20,21 +108,21 @@ Ping-Pong, largeur 80 %. CPU des deux effets à ces valeurs : 72 µs par bloc de
 HQ gardé car < 1 %).
 
 Mesure « léger » : accord de 4 notes vélocité 100 tenu 2 s, rendu avec les effets moins rendu sec (même instrument,
-processeurs neufs) = ce que les effets ajoutent ; puis accord fortissimo de 10 notes pour le crête.
+processeurs neufs) = ce que les effets ajoutent ; puis accord fortissimo de 10 notes pour la crête.
 
 | Instrument | Ajout pendant la note (reverb seule / delay seul) | Ajout dans la 1 s après note-off (vs sec à ce moment) | Crête ff 10 notes sec → effets |
 |---|---|---|---|
-| Keys/Classic Rhodes (1er lancement) | −14,8 dB (−15,0 / −25,6) | −28,9 dB (−7,0 dB) | −3,6 → −3,8 dBFS |
-| Piano/Cinematic (1er piano) | −14,1 dB (−14,5 / −22,2) | −34,6 dB (−3,1 dB) | −2,8 → −2,8 dBFS |
-| Organ/Church | −13,7 dB (−14,4 / −21,4) | −25,0 dB (−5,1 dB) | −3,2 → −2,9 dBFS |
-| Percusive/Celeste | −13,7 dB (−14,8 / −23,1) | −46,3 dB (+3,7 dB) | −1,8 → −1,7 dBFS |
-| Plucks/Classic marimba | −14,3 dB (−14,5 / −24,1) | −62,5 dB (+1,7 dB) | **+3,9 → +3,9 dBFS** |
-| Keys/Tone (synthétique) | −14,1 dB (−14,5 / −23,1) | −29,2 dB | −3,2 → −3,2 dBFS |
+| Keys/Classic Rhodes (1er lancement) | −14,8 dB (−15,0 / −25,6) | −28,9 dB (−7,0 dB) | −6,3 → −6,4 dBFS |
+| Piano/Cinematic (1er piano) | −14,1 dB (−14,5 / −22,2) | −34,6 dB (−3,1 dB) | −7,0 → −6,9 dBFS |
+| Organ/Church | −13,7 dB (−14,4 / −21,4) | −25,0 dB (−5,1 dB) | −5,3 → −5,0 dBFS |
+| Percusive/Celeste | −13,7 dB (−14,8 / −23,1) | −46,3 dB (+3,7 dB) | −6,4 → −6,4 dBFS |
+| Plucks/Classic marimba | −14,3 dB (−14,5 / −24,1) | −62,5 dB (+1,7 dB) | −7,3 → −7,3 dBFS |
+| Keys/Tone (synthétique) | −14,1 dB (−14,5 / −23,1) | −29,2 dB | −5,1 → −5,1 dBFS |
 
 Les dB sont des rapports d'énergie à l'énergie sèche de la note. L'espace s'entend (environ −14 dB) sans couvrir
 l'instrument ; après note-off la queue reste à −25 dB ou moins de la note. Les effets n'ajoutent jamais plus de
-0,3 dB de crête. Le marimba sature **déjà à sec** sur 10 notes fortissimo (+3,9 dBFS) : c'est le niveau de
-l'instrument, pas des effets (défaut signalé, non corrigé ici).
+0,3 dB de crête. Crêtes de la dernière colonne mesurées après la correction des niveaux (section précédente) :
+le marimba, qui saturait déjà à sec (+3,9 dBFS), est maintenant à −7,3 dBFS.
 
 Règles testées : preset d'instrument, `.skpreset` de bibliothèque sans effets, preset utilisateur antérieur aux effets
 → effets légers ; `.skpreset` avec sa section d'effets et preset utilisateur aux effets réglés → exactement ses

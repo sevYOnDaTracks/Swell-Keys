@@ -28,3 +28,4 @@ void runLibraryTests (const juce::File& libraryRoot, bool quick);    // Tests/Li
 void runStreamingTests (const juce::File& libraryRoot, bool quick);  // Tests/StreamingTests.cpp
 void runFxTests (const juce::File& libraryRoot, bool quick);        // Tests/FxTests.cpp (reverb, delay)
 void runIllustrationTests (const juce::File& libraryRoot, bool quick);   // Tests/IllustrationTests.cpp (artwork, banner)
+void runLevelTests (const juce::File& libraryRoot, bool quick);      // Tests/LevelTests.cpp (headroom, loudness matching, limiter)
