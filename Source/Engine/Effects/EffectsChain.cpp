@@ -3,11 +3,12 @@
 
 namespace swellkeys::fx
 {
-void EffectsChain::prepare (double sampleRate)
+void EffectsChain::prepare (double sampleRate, const FxSettings* initial)
 {
     sr = sampleRate;
     tempoReverse.prepare (sampleRate);
     delay.prepare (sampleRate);
+    if (initial != nullptr) reverseReverb.requestSettings (initial->reverseReverb);   // its first IR is built from these
     reverseReverb.prepare (sampleRate, kSubBlock);
     reverb.prepare (sampleRate);
     for (auto* s : { &delayStage, &reverseReverbStage, &reverbStage })
@@ -53,7 +54,10 @@ double EffectsChain::reverbTailSeconds (const ReverbSettings& r) noexcept
 double EffectsChain::tempoReverseTailSeconds (const TempoReverseSettings& s, double bpm, int num, int den, int latencySamples, double sampleRate) noexcept
 {
     const double latency = sampleRate > 0.0 ? juce::jmax (0, latencySamples) / sampleRate : 0.0;
-    return 2.0 * TempoReverseEngine::segmentSeconds (s, bpm, num, den) + latency;
+    // The PPQ grid follows the host's real tempo (1..3000 BPM), the free-running segments 30..300 BPM (or the grid's
+    // with Grid Align): the longer of the two.
+    const double seg = juce::jmax (TempoReverseEngine::segmentSeconds (s, bpm, num, den), TempoReverseEngine::gridSegmentSeconds (s, bpm, num, den));
+    return 2.0 * seg + latency;
 }
 
 template <typename Engine>

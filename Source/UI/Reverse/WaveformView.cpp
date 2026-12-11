@@ -153,6 +153,26 @@ void WaveformView::refresh()
     }
 }
 
+void WaveformView::releaseInstrument()
+{
+    instrument = nullptr;
+    overlay = {};
+    titleText.clear();
+    tempoText.clear();
+    std::vector<float>().swap (mins);
+    std::vector<float>().swap (maxs);
+    peakLevel = 0.0f;
+    peaksFor = nullptr;
+    peaksSample = -1;
+    peaksColumns = 0;
+    peakLayer = {};
+    peakLayerKey = {};
+    if (dragging >= 0)   // hidden mid-drag: the host gesture still ends
+        if (auto* p = proc.apvts.getParameter (dragging == 1 ? params::id::rvsEnd : params::id::rvsStart)) p->endChangeGesture();
+    dragging = -1;
+    hoverHandle = -1;
+}
+
 void WaveformView::ensurePeaks()
 {
     const int columns = juce::jmax (1, waveArea.getWidth() * 2);

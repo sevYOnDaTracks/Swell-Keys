@@ -133,13 +133,18 @@ void SwellKeysProcessor::selectInstrument (const juce::String& id)
     // Sample Reverse on: ask for the reverse-resident version straight away (only differs for a streamed instrument).
     const bool reverseResident = wantsReverseResidency();
     {
-        const juce::ScopedLock sl (uiLock);
-        selectedId = id;
-        loadError.clear();   // the service reports again if this one fails
-        reverseRequestedFor = reverseResident ? id : juce::String();
+        // Same lock as updateReverseServices' check-and-request (and as a delivery; order client->lock, then uiLock):
+        // a request for the previous instrument can never land after this one.
+        const juce::ScopedLock cl (client->lock);
+        {
+            const juce::ScopedLock sl (uiLock);
+            selectedId = id;
+            loadError.clear();   // the service reports again if this one fails
+            reverseRequestedFor = reverseResident ? id : juce::String();
+        }
+        client->reverseResident = reverseResident;
+        library->request (*client, id);
     }
-    client->reverseResident = reverseResident;
-    library->request (*client, id);
     if (id.isEmpty())
     {
         // No instrument: the service delivers nothing for an empty id, so the previous one would keep playing.
@@ -426,13 +431,18 @@ void SwellKeysProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     masterGain.setCurrentAndTargetValue (juce::jmax (0.0001f, juce::Decibels::decibelsToGain (pVolume->load(), -60.0f)));
     scratchSize = juce::jmax (samplesPerBlock, 4096);
     scratch.calloc ((size_t) scratchSize * 2);
-    effects.prepare (sampleRate);   // allocates every effect buffer for this rate; tails cleared, every effect asleep
+    // Allocates every effect buffer for this rate; tails cleared, every effect asleep. The Reverse Reverb's first IR is
+    // built from the current parameters (at the last known tempo, for its Sync), not from the engine defaults.
+    {
+        const auto initialFx = currentFxSettings (knownBpm.load());
+        effects.prepare (sampleRate, &initialFx);
+    }
     reverbRunning = false;
     delayRunning = false;
     tempoReverseRunning = false;
     reverseReverbRunning = false;
     keyboardState.reset();
-    updateReportedLatency();        // Grid Align (0 unless Tempo Reverse + Grid Align are on)
+    updateReportedLatency (true);   // Grid Align (0 unless Tempo Reverse + Grid Align are on), at the last known tempo
 }
 
 void SwellKeysProcessor::releaseResources()
@@ -551,30 +561,81 @@ bool SwellKeysProcessor::wantsReverseResidency() const noexcept
     return reverse::modeFromIndex ((int) std::lround (rvp.rvsMode->load())) != reverse::Mode::forward;
 }
 
-void SwellKeysProcessor::updateReportedLatency()
+void SwellKeysProcessor::updateReportedLatency (bool immediate)
 {
     // Tempo Reverse Grid Align reports one segment of latency (0 otherwise). Set from the message thread (and
-    // prepareToPlay) only, when it changes; the audio thread reads the reported value from 'reportedLatency'.
+    // prepareToPlay) only; the audio thread reads the reported value from 'reportedLatency' (its dry delay).
+    //  - The tempo is the last real host tempo: from the blocks, or before any block from the saved state, so the first
+    //    prepareToPlay of a restored project already reports the project's latency (not 120 BPM, 4/4).
+    //  - A settings change (on, Align, division...) or a change to / from 0 applies at once.
+    //  - A tempo-only change applies at once while the transport is stopped. While it plays, only past 1 % and after
+    //    kLatencyDebounceTicks timer ticks, or once the tempo has held still for kLatencySteadyTicks (a tempo ramp or a
+    //    floating tempo would otherwise make the host re-apply its compensation, often by reactivating the plug-in, up
+    //    to 10 times a second; after a ramp the exact value comes back once). During an offline render it is latched
+    //    for the whole render. The first real tempo after a fallback (no tempo known yet) always applies.
     const double sr = currentRate.load();
-    const int latency = sr > 0.0 ? fx::TempoReverseEngine::latencySamplesFor (currentFxSettings (hostBpm.load()).tempoReverse, hostBpm.load(),
-                                                                              timeSigNum.load(), timeSigDen.load(), sr)
-                                 : 0;
-    if (latency != reportedLatency.load())
+    const auto rfx = currentFxSettings (hostBpm.load()).tempoReverse;
+    const double bpm = knownBpm.load();
+    const int num = knownNum.load(), den = knownDen.load();
+    const bool tempoKnown = knownTempo.load();
+    const int target = sr > 0.0 ? fx::TempoReverseEngine::latencySamplesFor (rfx, bpm, num, den, sr) : 0;
+    const int current = reportedLatency.load();
+    if (! immediate)
     {
-        reportedLatency = latency;
-        setLatencySamples (latency);
+        // How long the tempo has held still (timer ticks): a steady tempo gets its exact latency, once.
+        steadyTicks = std::abs (bpm - lastTickBpm.load()) <= 1.0e-6 * bpm ? steadyTicks.load() + 1 : 0;
+        lastTickBpm = bpm;
     }
+    if (target == current)
+    {
+        latencyDebounce = 0;
+        if (tempoKnown)   // what is reported is exactly the latency at the real tempo
+        {
+            appliedBpm = bpm;
+            appliedNum = num;
+            appliedDen = den;
+            appliedTempoKnown = true;
+        }
+        return;
+    }
+    if (! immediate && sr > 0.0 && target != 0 && current != 0 && appliedTempoKnown.load())
+    {
+        const int atApplied = fx::TempoReverseEngine::latencySamplesFor (rfx, appliedBpm.load(), appliedNum.load(), appliedDen.load(), sr);
+        if (atApplied == current)   // same settings: only the tempo moved
+        {
+            if (isNonRealtime()) return;
+            if (hostPlaying.load())
+            {
+                if (std::abs (target - current) <= 0.01 * (double) current)
+                {
+                    latencyDebounce = 0;
+                    if (steadyTicks.load() < kLatencySteadyTicks) return;   // within 1 %: only once the tempo holds still
+                }
+                else if (++latencyDebounce < kLatencyDebounceTicks) return;
+            }
+        }
+    }
+    latencyDebounce = 0;
+    appliedBpm = bpm;
+    appliedNum = num;
+    appliedDen = den;
+    appliedTempoKnown = tempoKnown;
+    reportedLatency = target;
+    setLatencySamples (target);
 }
 
 void SwellKeysProcessor::updateReverseServices()
 {
-    updateReportedLatency();
+    updateReportedLatency (false);
 
     // Sample Reverse reads RAM only: a streamed instrument is reloaded with a longer resident part (once per
     // instrument; switching back to Forward keeps that version until the next instrument change).
     if (! wantsReverseResidency()) return;
     auto inst = getLoadedInstrument();
     if (inst == nullptr || inst->streamedSampleCount() == 0 || inst->reverseResidentSeconds > 0.0) return;
+    // The check and the request are one step under client->lock, like selectInstrument: a selectInstrument running on
+    // another thread (setStateInformation) cannot slip in between and be overwritten by a request for the old id.
+    const juce::ScopedLock cl (client->lock);
     juce::String id;
     {
         const juce::ScopedLock sl (uiLock);
@@ -582,6 +643,7 @@ void SwellKeysProcessor::updateReverseServices()
         id = selectedId;
         reverseRequestedFor = id;
     }
+    if (testHookBeforeReverseRequest) testHookBeforeReverseRequest();
     reverseResidencyPending = true;
     client->reverseResident = true;
     library->request (*client, id);   // running notes keep the current version (slot hand-off)
@@ -724,6 +786,20 @@ void SwellKeysProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         for (int waited = 0; waited < 3000 && (client->loading.load() || ! library->hasScanned()); ++waited)
             juce::Thread::sleep (5);
 
+    // Offline, Reverse Reverb on: wait (up to 2 s) until the worker has built the IR for this block's parameters, so a
+    // bounce does not start on an older IR (e.g. state restored after prepareToPlay). Installing it is then wait-free.
+    if (isNonRealtime())
+    {
+        const auto fxNow = currentFxSettings (transport.bpm);
+        if (fxNow.reverseReverbOn)
+        {
+            effects.setNonRealtime (true);   // the worker polls every 5 ms with no debounce
+            effects.requestReverseReverb (fxNow.reverseReverb);
+            for (int waited = 0; waited < 400 && ! effects.reverseReverbEngine().isLatestImpulseBuilt(); ++waited)
+                juce::Thread::sleep (5);
+        }
+    }
+
     consumePendingInstrument();
     voices.setNonRealtime (isNonRealtime());   // offline: streamed voices wait for late disk data instead of fading out
 
@@ -843,8 +919,17 @@ void SwellKeysProcessor::readTransport() noexcept
     transport = t;
     hostBpm = t.bpm;          // 120 BPM when the host gives none (as before phase 5)
     hostHasTempo = t.hostBpm;
+    hostPlaying = t.playing;
     timeSigNum = t.timeSigNum;
     timeSigDen = t.timeSigDen;
+    if (t.hostBpm)
+    {
+        // The last real host tempo (Grid Align latency, saved with the state for the next prepareToPlay).
+        knownBpm = t.bpm;
+        knownNum = t.timeSigNum;
+        knownDen = t.timeSigDen;
+        knownTempo = true;
+    }
 }
 
 //==============================================================================
@@ -854,6 +939,13 @@ void SwellKeysProcessor::getStateInformation (juce::MemoryBlock& dest)
     state.setProperty ("stateFormatVersion", kStateFormatVersion, nullptr);
     state.setProperty ("pluginVersion", SWELL_KEYS_VERSION, nullptr);
     state.setProperty ("instrumentId", getSelectedInstrumentId(), nullptr);
+    if (knownTempo.load())
+    {
+        // The project's tempo, for the Grid Align latency reported before the first block after a reload.
+        state.setProperty ("hostBpm", knownBpm.load(), nullptr);
+        state.setProperty ("hostTimeSigNum", knownNum.load(), nullptr);
+        state.setProperty ("hostTimeSigDen", knownDen.load(), nullptr);
+    }
     {
         const juce::ScopedLock sl (uiLock);
         state.setProperty ("presetKey", presetKey, nullptr);
@@ -874,6 +966,20 @@ void SwellKeysProcessor::setStateInformation (const void* data, int size)
     stateRestored = true;   // from now on the first-run default never applies to this instance
     const int version = (int) state.getProperty ("stateFormatVersion", 1);
     const auto id = state.getProperty ("instrumentId").toString();
+    if (state.hasProperty ("hostBpm") && ! hostHasTempo.load())
+    {
+        // The tempo the project was saved at, until the host gives one (Grid Align latency at prepareToPlay).
+        const double b = state.getProperty ("hostBpm");
+        int n = state.getProperty ("hostTimeSigNum", 4), d = state.getProperty ("hostTimeSigDen", 4);
+        reverse::sanitiseTimeSig (n, d);
+        if (std::isfinite (b) && b > 0.0)
+        {
+            knownBpm = b;
+            knownNum = n;
+            knownDen = d;
+            knownTempo = true;
+        }
+    }
     // A project saved before an effect existed has no value for its power switch: that effect restores OFF, so an
     // existing mix keeps its sound (the default is "on", which the parameter would otherwise take). Its other
     // parameters take their defaults, inaudible while it is off. A state that stores the switch keeps its value.

@@ -28,6 +28,11 @@ public:
 
     // Re-reads instrument, display key, parameters and tempo (message thread); repaints when something changed.
     void refresh();
+    // Drops the instrument reference and every cache built from it (the Reverse page is hidden): an instrument the
+    // processor and the library no longer use is freed now, not when the page is shown again. The next refresh()
+    // reads everything again.
+    void releaseInstrument();
+    const swellkeys::Instrument* getHeldInstrument() const noexcept { return instrument.get(); }   // tests
 
     // What is drawn, in source frames of the displayed sample (tests compare it with the engine).
     struct Overlay

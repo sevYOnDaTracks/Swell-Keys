@@ -129,7 +129,7 @@ struct ReverseReverbEngine::Impl
     // Requested IR parameters: written by setSettings (audio thread), read by the worker and prepare().
     std::atomic<float> reqLength { ReverseReverbSettings().lengthSeconds }, reqPredelay { ReverseReverbSettings().predelayMs },
                        reqTone { ReverseReverbSettings().tone }, reqFade { ReverseReverbSettings().fade };
-    std::atomic<juce::uint32> requestGen { 0 }, loadedGen { 0 };
+    std::atomic<juce::uint32> requestGen { 0 }, loadedGen { 0 }, builtGenPublished { 0 };
     ReverseReverbSettings lastRequested = sanitised (ReverseReverbSettings());   // audio thread
 
     // Worker -> audio thread (newest IR) and audio thread -> worker (finished packets, freed off the audio thread).
@@ -235,6 +235,7 @@ struct ReverseReverbEngine::Impl
             auto* packet = makePacket (sanitised (requested()), gen);
             delete pending.exchange (packet, std::memory_order_acq_rel);   // an IR the audio thread never took is replaced
             builtGen = gen;
+            builtGenPublished.store (gen, std::memory_order_release);
             lastBuildMs = juce::Time::getMillisecondCounterHiRes();
             ++buildCount;
         }
@@ -567,6 +568,7 @@ void ReverseReverbEngine::prepare (double sampleRate, int maxBlockSize)
     m.cur = first;
     ++m.buildCount;
     m.builtGen = gen;
+    m.builtGenPublished.store (gen);
     m.loadedGen.store (gen);
     m.expectedHeadSamples.store (first->headSamples);
     m.headSamplesNow.store (m.conv->getCurrentIRSize());
@@ -607,6 +609,17 @@ void ReverseReverbEngine::resumeFromIdle() noexcept {}
 void ReverseReverbEngine::setSettings (const ReverseReverbSettings& in) noexcept
 {
     auto& m = *impl;
+    requestSettings (in);
+    if (! m.prepared.load (std::memory_order_relaxed) || m.conv == nullptr) return;
+    // Called once per host block by the chain, even while the stage is idle or asleep: new IRs are picked up here.
+    m.collectPending();
+    if (! m.processedSinceSettings) m.advanceIdleSwap();
+    m.processedSinceSettings = false;
+}
+
+void ReverseReverbEngine::requestSettings (const ReverseReverbSettings& in) noexcept
+{
+    auto& m = *impl;
     const auto s = sanitised (in);
     const auto& o = m.lastRequested;
     if (differs (s.lengthSeconds, o.lengthSeconds, 0.01f, 0.0f) || differs (s.predelayMs, o.predelayMs, 0.01f, 0.5f)
@@ -617,13 +630,15 @@ void ReverseReverbEngine::setSettings (const ReverseReverbSettings& in) noexcept
         m.reqPredelay.store (s.predelayMs, std::memory_order_relaxed);
         m.reqTone.store (s.tone, std::memory_order_relaxed);
         m.reqFade.store (s.fade, std::memory_order_relaxed);
-        m.requestGen.fetch_add (1, std::memory_order_release);
+        m.requestGen.fetch_add (1, std::memory_order_release);   // the worker polls (5 ms offline): no signal, no lock
     }
-    if (! m.prepared.load (std::memory_order_relaxed) || m.conv == nullptr) return;
-    // Called once per host block by the chain, even while the stage is idle or asleep: new IRs are picked up here.
-    m.collectPending();
-    if (! m.processedSinceSettings) m.advanceIdleSwap();
-    m.processedSinceSettings = false;
+}
+
+bool ReverseReverbEngine::isLatestImpulseBuilt() const noexcept
+{
+    const auto& m = *impl;
+    const auto req = m.requestGen.load (std::memory_order_acquire);
+    return m.prepared.load() && (m.loadedGen.load (std::memory_order_acquire) == req || m.builtGenPublished.load (std::memory_order_acquire) == req);
 }
 
 void ReverseReverbEngine::process (const float* inL, const float* inR, float* outL, float* outR, int n) noexcept

@@ -84,7 +84,12 @@ public:
     bool isRunning() const noexcept { return running; }                          // false = asleep: process() leaves the buffer untouched
     float segmentPhase() const noexcept { return phase.load (std::memory_order_relaxed); }   // 0..1 position in the current segment (UI), any thread
     static double segmentSeconds (const TempoReverseSettings&, double bpm, int num, int den) noexcept;   // clamped
-    static int latencySamplesFor (const TempoReverseSettings&, double bpm, int num, int den, double sr) noexcept;
+    static int latencySamplesFor (const TempoReverseSettings&, double bpm, int num, int den, double sr) noexcept;   // one grid segment
+    static double gridBpm (double bpm) noexcept;                                                         // tempo of the PPQ grid (1..3000)
+    static double gridSegmentSeconds (const TempoReverseSettings&, double bpm, int num, int den) noexcept;   // at gridBpm, clamped
+    // What the engine uses outside the PPQ grid: gridSegmentSeconds with Grid Align (it must match the latency), else
+    // segmentSeconds (BPM limited to 30..300).
+    static double effectiveSegmentSeconds (const TempoReverseSettings&, double bpm, int num, int den) noexcept;
 
     // Diagnostics (tests, UI).
     bool isIdle() const noexcept { return running && idle; }

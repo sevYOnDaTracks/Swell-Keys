@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "Engine/VoiceManager/VoiceManager.h"
@@ -103,6 +104,7 @@ public:
     bool isTempoReverseRunning() const noexcept { return tempoReverseRunning.load(); }
     bool isReverseReverbRunning() const noexcept { return reverseReverbRunning.load(); }
     bool isReverseReverbReady() const noexcept { return effects.reverseReverbEngine().isImpulseReady(); }
+    bool isReverseReverbImpulseBuilt() const noexcept { return effects.reverseReverbEngine().isLatestImpulseBuilt(); }   // tests
     int getReportedLatencySamples() const noexcept { return reportedLatency.load(); }   // what the host was told
     // The Sample Reverse settings new notes get now (parameters + the last block's tempo and time signature).
     swellkeys::reverse::SampleReverseParams currentSampleReverseParams() const noexcept;
@@ -111,6 +113,9 @@ public:
     // Message thread (also run by the 10 Hz ReverseService timer): reports the Grid Align latency when it changed and
     // asks for the reverse-resident instrument when Sample Reverse needs it. Public for tests.
     void updateReverseServices();
+    // Tests only (null otherwise): runs inside updateReverseServices between its check of the selected instrument and
+    // its request, to exercise a concurrent selectInstrument at exactly that point.
+    std::function<void()> testHookBeforeReverseRequest;
 
     juce::AudioProcessorValueTreeState apvts;
     juce::MidiKeyboardState keyboardState;
@@ -128,7 +133,7 @@ private:
     void updateSettings() noexcept;
     void deliver (swellkeys::Instrument::Ptr, const juce::String& id, const juce::String& error);
     void readTransport() noexcept;                          // audio thread: play head -> transport, tempo atomics
-    void updateReportedLatency();                           // message thread / prepareToPlay
+    void updateReportedLatency (bool immediate);            // message thread (timer: false) / prepareToPlay (true)
     bool wantsReverseResidency() const noexcept;
     void syncPresetModel();                                 // message thread: gives the current model to the presets
     using ParamValues = std::map<juce::String, float>;      // parameter id -> real value
@@ -197,6 +202,15 @@ private:
     std::atomic<bool> hostHasTempo { false }, tempoReverseRunning { false }, reverseReverbRunning { false };
     std::atomic<int> timeSigNum { 4 }, timeSigDen { 4 };
     std::atomic<int> reportedLatency { 0 };     // latency reported to the host (setLatencySamples), read by the audio thread
+    // Grid Align latency: the last real host tempo (blocks, or the saved state before the first block) and the tempo
+    // the reported latency was computed from (hysteresis while playing, latched offline).
+    std::atomic<bool> hostPlaying { false }, knownTempo { false }, appliedTempoKnown { false };
+    std::atomic<double> knownBpm { 120.0 }, appliedBpm { 120.0 };
+    std::atomic<int> knownNum { 4 }, knownDen { 4 }, appliedNum { 4 }, appliedDen { 4 };
+    std::atomic<int> latencyDebounce { 0 }, steadyTicks { 0 };
+    std::atomic<double> lastTickBpm { 0.0 };
+    static constexpr int kLatencyDebounceTicks = 3;   // timer ticks (10 Hz) a tempo-only change past 1 % must last while playing
+    static constexpr int kLatencySteadyTicks = 10;    // ticks the tempo must hold still for a change under 1 % (1 s)
     std::atomic<int> lastPlayedKey { -1 };      // note after transpose of the last note-on (Reverse page)
     std::atomic<bool> reverseResidencyPending { false };
     juce::String reverseRequestedFor;           // message thread: instrument id a reverse-resident version was asked for

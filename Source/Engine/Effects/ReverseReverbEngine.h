@@ -41,8 +41,11 @@
 //  - Finished packets go back to the worker through a second slot: nothing is freed on the audio thread.
 //  - While the stage is idle (silent history), setSettings feeds silence so that a new IR is fully installed before
 //    the next note.
-// Known limit (documented): in an offline bounce an automated Length / Tone / Fade / Pre-delay takes effect after the
-// wall-clock rebuild (a few tens of ms). Mix and on/off automation are immediate.
+// Offline: the processor waits (up to 2 s) until the IR for the block's parameters is built (requestSettings +
+// isLatestImpulseBuilt) before rendering it, and prepare() builds the first IR from the project's parameters.
+// Known limit (documented): JUCE still builds the new head engine on its background queue, so in an offline bounce
+// the head (first ~85 ms of the swell) of an automated Length / Tone / Fade / Pre-delay change crossfades in after
+// that wall-clock build; the tail switches at the next partition. Mix and on/off automation are immediate.
 namespace swellkeys::fx
 {
 struct ReverseReverbSettings
@@ -70,6 +73,10 @@ public:
     void wake() noexcept;
     void resumeFromIdle() noexcept;
     void setSettings (const ReverseReverbSettings&) noexcept;   // audio thread
+    // Only publishes the IR parameters (the first half of setSettings): before prepare() (the first IR is then built
+    // from them, not from the defaults) or from the audio thread ahead of an offline wait. No allocation, no lock.
+    void requestSettings (const ReverseReverbSettings&) noexcept;
+    bool isLatestImpulseBuilt() const noexcept;   // any thread: the latest requested IR is built (installed, or waiting to be)
     void process (const float* inL, const float* inR, float* outL, float* outR, int n) noexcept;   // wet only
     void setNonRealtime (bool) noexcept;
     bool isImpulseReady() const noexcept;    // any thread: the latest requested IR runs alone (all crossfades done)

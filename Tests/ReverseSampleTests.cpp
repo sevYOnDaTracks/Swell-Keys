@@ -489,6 +489,29 @@ void testA6()
     }
 }
 
+// A6b (regression): Reverse + Loop with the crossfade capped at half the segment, then the pitch raised while the note
+// is held. The crossfade must stay continuous: a new pass starts at gain 0, the outgoing one ends at gain 0 first.
+// A DC sample makes any gain step visible whatever the phase (two equal-power heads on DC sum smoothly).
+void testA6CappedCrossfadeUnderBend()
+{
+    section ("Sample Reverse A6b: Reverse + Loop, crossfade capped at half the segment, pitch raised while held");
+    auto inst = makeInstrument ({ spec2 (dc (96000, 0.5f), dc (96000, 0.5f)) });
+    for (float target : { 0.0f, 2.0f, 12.0f, 24.0f })
+    {
+        auto s = settingsFor (Mode::reverse, [] (Params& p) { p.loop = true; p.lengthSeconds = 0.5f; p.crossfadeMs = 300.0f; });
+        VoiceManager vm; vm.prepare (kSr); vm.setSettings (s);
+        // Bend glides from 0 to 'target' semitones between 0.1 s and 0.2 s, after note-on.
+        auto bend = [target] (int pos) { return target * (float) juce::jlimit (0.0, 1.0, (pos - 4800) / 4800.0); };
+        const int total = 48000 * 4;
+        const auto out = renderSeq (vm, inst.get(), { { 0, on, 60, 127 } }, total, 512, bend);
+        const auto* v = vm.firstActiveVoice();
+        const float step = maxStep (out.l, (size_t) kFade + 2);
+        check (step < 0.005f && allFinite (out) && v != nullptr && v->getReverseLoopCount() >= 3,
+               "A6b +" + num (target, 0) + " st: no gain step at any loop seam (largest step < 0.005 on a 0.5 DC)",
+               "largest step " + juce::String (step, 5) + (v != nullptr ? ", " + juce::String (v->getReverseLoopCount()) + " passes" : juce::String (", voice gone")));
+    }
+}
+
 // A7: Mix.
 void testA7()
 {
@@ -1158,6 +1181,7 @@ void runReverseSampleTests (const juce::File& libraryRoot, bool quick)
     testA4();
     testA5();
     testA6();
+    testA6CappedCrossfadeUnderBend();
     testA7();
     testA8();
     testA9();

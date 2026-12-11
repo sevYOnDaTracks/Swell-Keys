@@ -515,6 +515,64 @@ void testReverseResidency (const juce::String& instrumentId)
 }
 
 //==============================================================================
+// Regression: updateReverseServices (message thread) checks the selected instrument, then requests its reverse-resident
+// version. A selectInstrument running on another thread (setStateInformation) between the two must win: the request for
+// the previous instrument may not overwrite it. The hook runs selectInstrument (B) on a thread at exactly that point.
+void testReverseResidencyRace (const juce::File& raceLib)
+{
+    section ("Reverse R6b: reverse-resident request vs a concurrent instrument change");
+    const bool written = writeTone (raceLib.getChildFile ("Keys/Race A/Race A C4.wav"), 60, 3.0)
+                      && writeTone (raceLib.getChildFile ("Keys/Race B/Race B C4.wav"), 60, 3.0);
+    check (written, "two-instrument synthetic library written (temporary folder)");
+    paths::setLibraryRootOverride (raceLib);
+    {
+        const juce::String a = "Keys/Race A", b = "Keys/Race B";
+        SwellKeysProcessor p;
+        p.setPlayConfigDetails (0, 2, 48000, 512);
+        p.prepareToPlay (48000, 512);
+        waitUntil ([&] { return p.getLibrary().hasScanned() && p.getLibrary().model()->find (b) != nullptr; }, 30000);
+        auto& library = p.getLibrary();
+        const auto savedOptions = library.loadOptions();
+        auto streamed = savedOptions;
+        streamed.streaming = StreamingMode::always;
+        streamed.preloadFrames = 8192;
+        library.setLoadOptions (streamed);
+        setParam (p, params::id::rvsMode, (float) reverse::Mode::forward);
+        p.selectInstrument (a);
+        waitUntil ([&] { return ! p.isLoading() && p.getLoadedInstrumentId() == a && p.getLoadedInstrument() != nullptr; }, 10000);
+        const auto plain = p.getLoadedInstrument();
+        const bool streamsA = plain != nullptr && plain->streamedSampleCount() > 0 && plain->reverseResidentSeconds <= 0.0;
+
+        struct Selector : juce::Thread
+        {
+            Selector (SwellKeysProcessor& proc, juce::String target) : juce::Thread ("race selectInstrument"), p (proc), id (std::move (target)) {}
+            void run() override { p.selectInstrument (id); }
+            SwellKeysProcessor& p;
+            juce::String id;
+        } selector (p, b);
+        bool hookRan = false;
+        p.testHookBeforeReverseRequest = [&]
+        {
+            if (hookRan) return;
+            hookRan = true;
+            selector.startThread();
+            selector.waitForThreadToExit (300);   // completes at once without the fix; blocked (until we return) with it
+        };
+        setParam (p, params::id::rvsMode, (float) reverse::Mode::reverse);   // the timer may run the service first: same path
+        p.updateReverseServices();
+        selector.waitForThreadToExit (5000);
+        p.testHookBeforeReverseRequest = nullptr;
+        const bool settled = waitUntil ([&] { return ! p.isLoading() && p.getLoadedInstrumentId() == b; }, 10000);
+        check (streamsA && hookRan && settled && p.getSelectedInstrumentId() == b && p.getLoadedInstrumentId() == b,
+               "an instrument change between the service's check and its request wins: B is selected and loaded, not A again",
+               "selected " + p.getSelectedInstrumentId() + ", loaded " + p.getLoadedInstrumentId() + (hookRan ? "" : " (hook did not run)"));
+        library.setLoadOptions (savedOptions);
+        p.selectInstrument ({});
+        pumpMessages (100);
+    }
+}
+
+//==============================================================================
 // Index cache: the additive "uend" key (format version unchanged).
 void testIndexKey()
 {
@@ -914,6 +972,8 @@ void runReverseTests (const juce::File& libraryRoot, bool quick)
         p.loadPreset ("inst:" + id, false);   // back to the defaults
         testReverseResidency (id);
     }
+    testReverseResidencyRace (base.getChildFile ("Race Library"));
+    paths::setLibraryRootOverride (lib);
     if (libraryRoot.isDirectory())
         testEndToEnd (libraryRoot, quick);   // support folder still redirected (temporary)
     paths::setSupportFolderOverride (savedSupport);

@@ -44,7 +44,12 @@ public:
     static constexpr int kSubBlock = 32;   // parameters are refreshed every 32 samples whatever the host block size
     static constexpr std::array<const char*, 4> kStageOrder { "tempoReverse", "delay", "reverseReverb", "reverb" };
 
-    void prepare (double sampleRate);      // allocates (message thread / prepareToPlay), then reset()
+    // Allocates (message thread / prepareToPlay), then reset(). 'initial': the settings the first block will use, so
+    // the Reverse Reverb's first IR (built synchronously here) is the project's, not the defaults'.
+    void prepare (double sampleRate, const FxSettings* initial = nullptr);
+    // Audio thread, offline only: publishes the Reverse Reverb IR parameters ahead of process(), so the processor can
+    // wait (bounded) for the worker to build that IR before rendering.
+    void requestReverseReverb (const ReverseReverbSettings& s) noexcept { reverseReverb.requestSettings (s); }
     void reset() noexcept;                 // clears every tail; every effect asleep
     // In place. 'right' may be null (mono output: the effects run in stereo and are folded back to mono).
     // 'context': the host block's transport and note-ons (Tempo Reverse); one call per host block.

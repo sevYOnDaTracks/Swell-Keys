@@ -84,6 +84,10 @@ void Voice::setupReverse (const Start& s) noexcept
     fadeOutLen = juce::jmax (kMinFadeMs, msOf (rp.fadeOutMs, 10.0f)) * ms;
     const double segmentHost = (segment.segHi - segment.segLo) / inc0;
     xfadeLen = juce::jlimit (1.0, juce::jmax (1.0, 0.5 * segmentHost), juce::jmax (kMinFadeMs, msOf (rp.crossfadeMs, 30.0f)) * ms);
+    // Reverse + Loop crossfade, fixed in source frames at note-on and never more than half the segment. The trigger and
+    // the gains both use it, so a later pitch change (bend, fine tune) only changes how fast the crossfade runs: a new
+    // pass always starts at gain 0 and the outgoing one always ends at gain 0 before the next pass can begin.
+    xfadeFrames = juce::jlimit (1.0, juce::jmax (1.0, 0.5 * (segment.segHi - segment.segLo)), xfadeLen * inc0);
     mixCoef = (float) (1.0 - std::exp (-1.0 / (0.02 * hostRate)));   // 20 ms one-pole
 
     heads[0].active = true;
@@ -366,7 +370,7 @@ void Voice::renderReverseImpl (const T* l, const T* r, float scale, float* outL,
             auto& h = heads[heads[0].active ? 0 : 1];
             const double incMax = juce::jmax (inc, incEnd, 1.0e-9);
             double frames;
-            if (! pingPong) frames = h.pos - segLo - (loop ? xfadeLen : fadeOutLen) * incMax;
+            if (! pingPong) frames = h.pos - segLo - (loop ? xfadeFrames : fadeOutLen * incMax);
             else if (h.dir < 0) frames = loop ? h.pos - segLo : juce::jmin (h.pos - segLo, h.pos - segLo + segLen - fadeOutLen * incMax);
             else frames = loop ? segHi - h.pos : segHi - h.pos - fadeOutLen * incMax;
             double room = frames / incMax - 2.0;
@@ -519,7 +523,7 @@ void Voice::renderReverseImpl (const T* l, const T* r, float scale, float* outL,
             if (loop && ! pingPong)
             {
                 const int cur = heads[0].active && ! heads[0].outgoing ? 0 : (heads[1].active && ! heads[1].outgoing ? 1 : -1);
-                if (cur >= 0 && ! heads[1 - cur].active && heads[cur].pos - segLo <= xfadeLen * inc)
+                if (cur >= 0 && ! heads[1 - cur].active && heads[cur].pos - segLo <= xfadeFrames)
                 {
                     heads[cur].outgoing = true;
                     auto& nh = heads[1 - cur];
@@ -529,8 +533,8 @@ void Voice::renderReverseImpl (const T* l, const T* r, float scale, float* outL,
                 for (auto& h : heads)
                     if (h.active && h.outgoing)
                     {
-                        // Equal power, driven by what is left of the outgoing pass (exact under pitch bend).
-                        const double left = juce::jlimit (0.0, 1.0, (h.pos - segLo) / (inc * xfadeLen));
+                        // Equal power, driven by what is left of the outgoing pass (in source frames: exact under pitch bend).
+                        const double left = juce::jlimit (0.0, 1.0, (h.pos - segLo) / xfadeFrames);
                         const float a = (float) left * juce::MathConstants<float>::halfPi;
                         outGain = std::sin (a);
                         inGain = std::cos (a);

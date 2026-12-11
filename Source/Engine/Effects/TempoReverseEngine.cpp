@@ -85,10 +85,31 @@ double TempoReverseEngine::segmentSeconds (const TempoReverseSettings& in, doubl
     return juce::jlimit (kMinSegmentSeconds, kMaxSegmentSeconds, seconds);
 }
 
+double TempoReverseEngine::gridBpm (double bpm) noexcept
+{
+    // The PPQ advances at the host's real tempo: only made finite, positive and within 1..3000 BPM (not 30..300).
+    return (std::isfinite (bpm) && bpm > 0.0) ? juce::jlimit (1.0, 3000.0, bpm) : reverse::kFallbackBpm;
+}
+
+double TempoReverseEngine::gridSegmentSeconds (const TempoReverseSettings& in, double bpm, int numerator, int denominator) noexcept
+{
+    const auto s = sanitise (in);
+    const double seconds = s.division == reverse::kFxDivisionFree
+                               ? (double) s.freeMs * 0.001
+                               : reverse::beatsFor (reverse::kFxDivisions[(size_t) s.division], numerator, denominator) * 60.0 / gridBpm (bpm);
+    return juce::jlimit (kMinSegmentSeconds, kMaxSegmentSeconds, seconds);
+}
+
+double TempoReverseEngine::effectiveSegmentSeconds (const TempoReverseSettings& s, double bpm, int numerator, int denominator) noexcept
+{
+    return s.align ? gridSegmentSeconds (s, bpm, numerator, denominator) : segmentSeconds (s, bpm, numerator, denominator);
+}
+
 int TempoReverseEngine::latencySamplesFor (const TempoReverseSettings& s, double bpm, int numerator, int denominator, double sampleRate) noexcept
 {
     if (! s.on || ! s.align || ! (sampleRate > 0.0)) return 0;
-    const double seconds = segmentSeconds (s, bpm, numerator, denominator);
+    // The same tempo as the grid (G1), so that the reported latency is exactly one grid segment at any host tempo.
+    const double seconds = gridSegmentSeconds (s, bpm, numerator, denominator);
     if (seconds > kMaxAlignSeconds + 1.0e-9) return 0;   // Grid Align needs a segment of 4 s or less
     return (int) std::llround (seconds * sampleRate);
 }
@@ -121,7 +142,7 @@ void TempoReverseEngine::beginBlock (const FxContext& ctx, int numSamples) noexc
     den = transport.timeSigDen;
     reverse::sanitiseTimeSig (num, den);
     // The PPQ advances at the host's real tempo (only made finite and positive): the segment lengths use the sanitised one.
-    bpmReal = (std::isfinite (transport.bpm) && transport.bpm > 0.0) ? juce::jlimit (1.0, 3000.0, transport.bpm) : reverse::kFallbackBpm;
+    bpmReal = gridBpm (transport.bpm);
     spb = 60.0 * sr / bpmReal;
 
     playingPpq = transport.playing && transport.hasPpq && std::isfinite (transport.ppqAtBlockStart);
@@ -295,7 +316,8 @@ void TempoReverseEngine::process (float* l, float* r, int n, const TempoReverseS
         wake (s, latency);
     }
 
-    const double segSec = segmentSeconds (s, transport.bpm, num, den);
+    // Grid Align: the free-running segments (G2) use the grid's tempo too, so they match the reported latency.
+    const double segSec = effectiveSegmentSeconds (s, transport.bpm, num, den);
     const auto segSamples = juce::jlimit<juce::int64> (1, maxSegSamples, (juce::int64) std::llround (segSec * sr));
     const int xfadeSamples = juce::jlimit (1, maxXfadeSamples, (int) std::lround ((double) s.crossfadeMs * 0.001 * sr));
     gate.setTargetValue (s.on ? 1.0f : 0.0f);
@@ -386,7 +408,10 @@ void TempoReverseEngine::process (float* l, float* r, int n, const TempoReverseS
             {
                 const auto key = gridKey (q0 + (double) o, gridPos);
                 if (keyInitPending) { currentKey = key; keyInitPending = false; }
-                else if (key != currentKey)
+                // Forward only: the grid position is extrapolated within a block, so the next block's re-anchor on the
+                // host PPQ can step back a few samples across a boundary just crossed (tempo ramp, PPQ jitter; a real
+                // jump back is detected and restarts the grid). Going back is ignored: no second, tiny segment.
+                else if (key > currentKey)
                 {
                     currentKey = key;
                     if (s.continuous || armed) startPlayback (t - segStart, xfadeSamples, s);

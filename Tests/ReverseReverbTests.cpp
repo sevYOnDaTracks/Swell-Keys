@@ -822,6 +822,29 @@ void testProcessorSync()
         check (tail >= 0.1 + 1.0 + 0.1 - 1e-9, "the processor's tail includes pre-delay + T + 0.1 s", juce::String (tail, 3) + " s");
         p.setPlayHead (nullptr);
     }
+    // Regressions: the first IR (built synchronously by prepareToPlay) is the project's, not the engine defaults'; and an
+    // offline block does not start on an older IR when the parameters changed after prepareToPlay.
+    {
+        SwellKeysProcessor q;
+        q.setPlayConfigDetails (0, 2, 48000, 512);
+        setParam (q, params::id::rrvOn, 1.0f);
+        setParam (q, params::id::rrvLength, 6.0f);
+        setParam (q, params::id::rrvPredelay, 120.0f);
+        q.prepareToPlay (48000, 512);
+        const bool readyAtPrepare = q.isReverseReverbReady();
+        renderProc (q, {}, 512, 512);
+        const bool readyAfterFirstBlock = q.isReverseReverbReady();   // the first block asks for nothing new
+        check (readyAtPrepare && readyAfterFirstBlock, "Reverse Reverb on (6 s, 120 ms) before prepareToPlay: its first IR is that one (no rebuild at the first block)",
+               juce::String ("ready after prepare: ") + (readyAtPrepare ? "yes" : "no") + ", after the first block: " + (readyAfterFirstBlock ? "yes" : "no"));
+
+        setParam (q, params::id::rrvLength, 3.5f);   // e.g. the state restored after prepareToPlay
+        setParam (q, params::id::rrvPredelay, 40.0f);
+        q.setNonRealtime (true);
+        renderProc (q, {}, 512, 512);
+        const bool builtBeforeRender = q.isReverseReverbImpulseBuilt();
+        q.setNonRealtime (false);
+        check (builtBeforeRender, "offline: the block waits until the IR for its parameters is built (installed in that block)");
+    }
     paths::setSupportFolderOverride (savedSupport);
     paths::setLibraryRootOverride ({});
     base.deleteRecursively();

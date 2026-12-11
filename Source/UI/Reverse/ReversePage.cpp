@@ -247,8 +247,9 @@ void SampleReverseSection::refresh()
         division.setVisible (synced);
         length.setVisible (! synced);
     }
-    for (auto* c : std::initializer_list<juce::Component*> { &start, &end, &length, &division, &mix, &fadeIn, &fadeOut, &sync, &loop })
+    for (auto* c : std::initializer_list<juce::Component*> { &start, &end, &length, &division, &mix, &fadeIn, &sync, &loop })
         setActive (*c, rev);
+    setActive (fadeOut, rev && ! params.loop);   // with Loop the passes never end: Reverse crossfades, Ping-Pong turns
     setActive (crossfade, params.mode == reverse::Mode::reverse && params.loop);
 
     juce::String t;
@@ -479,7 +480,11 @@ void ReversePage::resized()
 void ReversePage::visibilityChanged()
 {
     if (isVisible()) { refresh(); startTimerHz (30); }
-    else stopTimer();
+    else
+    {
+        stopTimer();
+        waveform.releaseInstrument();   // a hidden page keeps no instrument alive (refresh() reads it again when shown)
+    }
 }
 
 void ReversePage::refresh()

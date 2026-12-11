@@ -138,6 +138,7 @@ private:
     int fwdStallRemaining = 0;
     float mixNow = 1.0f, mixCoef = 0.0f, gainFwd = 0.0f, gainRev = 1.0f;
     double fadeInLen = 96.0, fadeOutLen = 96.0, xfadeLen = 96.0;   // host samples
+    double xfadeFrames = 96.0;                                     // Reverse + Loop crossfade, source frames (<= half the segment)
     juce::int64 sinceStart = 0;             // host samples since note-on (Fade In)
     double firstRevRead = -1.0, lastRevRead = -1.0;
     int loopPasses = 0;

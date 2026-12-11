@@ -556,6 +556,95 @@ void testGridAlign()
 }
 
 //==============================================================================
+// Regression: Grid Align outside 30..300 BPM. The PPQ grid follows the host's real tempo, so the reported latency must
+// be one grid segment at that tempo too (it used the 30..300 BPM clamp: reversed segments landed 0.4 s late at 25 BPM).
+void testGridAlignExtremeTempo()
+{
+    section ("Tempo Reverse B4b: Grid Align at 25 and 320 BPM (latency = one grid segment at the host's real tempo)");
+    const double sr = 48000.0;
+    auto s = rfx (kDiv4, true, true, 1.0f, 1.0f);
+    s.align = true;
+    for (double bpm : { 25.0, 320.0 })
+    {
+        const int L = TempoReverseEngine::latencySamplesFor (s, bpm, 4, 4, sr);
+        const auto S = (int64) std::llround (60.0 * sr / bpm);   // 1/4 at that tempo: 115200 at 25, 9000 at 320
+        EffectsChain chain;
+        chain.prepare (sr);
+        const auto in = ramp (sr, (double) (5 * S) / sr);
+        Job job;
+        job.settings = [&] (int64) { return s; };
+        job.transport = song (sr, bpm, 0.0);
+        job.latency = [&] (int64) { return L; };
+        const auto out = render (chain, in, job);
+        const int64 X = 48;
+        int64 bad = 0, checked = 0;
+        for (int k = 1; k <= 3; ++k)
+        {
+            const int64 bk = S * k;   // grid segment k = [bk, bk + S)
+            for (int64 j = X; j < S; ++j)
+            {
+                const auto t = bk + j + L;
+                if (t >= out.len()) break;
+                ++checked;
+                const auto src = bk + S - 1 - j;
+                if (out.l[(size_t) t] != rampAt (src) || out.r[(size_t) t] != -rampAt (src)) ++bad;
+            }
+        }
+        check (L == S && bad == 0 && checked > 0,
+               juce::String (bpm, 0) + " BPM, 1/4: latency = " + juce::String (S) + " samples and out(t + L) over grid segment k is segment k reversed, exactly",
+               "latency " + juce::String (L) + ", " + juce::String (checked) + " samples, " + juce::String (bad) + " wrong");
+    }
+    // Stopped (free-running, G2) with Grid Align: the segments use the same tempo as the latency.
+    {
+        const double bpm = 25.0;
+        const int L = TempoReverseEngine::latencySamplesFor (s, bpm, 4, 4, sr);
+        check (std::abs (TempoReverseEngine::effectiveSegmentSeconds (s, bpm, 4, 4) * sr - (double) L) < 0.5
+                   && std::abs (TempoReverseEngine::segmentSeconds (s, bpm, 4, 4) - 2.0) < 1.0e-9,
+               "free-running with Grid Align: segment = the latency (2.4 s at 25 BPM); without Align the 30..300 BPM limit stays (2.0 s)");
+    }
+}
+
+// Regression: the grid position is extrapolated within a block at the block-start tempo; the next block re-anchors it
+// on the host PPQ. A re-anchor a few samples back across a boundary just crossed (below the 1/64-beat jump threshold)
+// must not make a second boundary (a tiny segment, a 1-sample crossfade cutting the reversed segment: click, loss).
+void testGridReanchorBackwards()
+{
+    section ("Tempo Reverse B6b: a small backward PPQ re-anchor across a boundary makes no second boundary");
+    const double sr = 48000.0;
+    const int64 B = 24000, cut = B + 100, back = 200;   // block ends 100 samples after the boundary; next PPQ 200 samples back
+    auto transport = [&] (int64 pos) { return songAt (sr, 120.0, (double) (pos < cut ? pos : pos - back) / 24000.0); };
+    auto blocks = [&] (int64 pos) { return pos < cut ? (int) juce::jmin<int64> (4096, cut - pos) : 4096; };
+    {
+        EffectsChain chain;
+        chain.prepare (sr);
+        const auto in = ramp (sr, 2.0);
+        Job job;
+        job.settings = [] (int64) { return rfx (kDiv4, true, true, 1.0f, 8.0f); };
+        job.transport = transport;
+        job.block = blocks;
+        const auto out = render (chain, in, job);
+        // The reversed segment [0, B) plays from B: out(t) = x(2B - 1 - t), from past its 8 ms fade-in to its end B samples
+        // later (the next boundary, per the re-anchored PPQ, is at 2B + back), sources recorded after the 20 ms on-gate.
+        int64 firstBad = -1;
+        const auto bad = reversedMismatches (out, B, B + 384, 2 * B, 960, &firstBad);
+        check (bad == 0, "ramp: the reversed segment plays whole after the boundary (no second, tiny segment)",
+               juce::String (bad) + " wrong samples" + (firstBad >= 0 ? ", first at " + juce::String (firstBad) : juce::String()));
+    }
+    {
+        EffectsChain chain;
+        chain.prepare (sr);
+        const auto in = sine (sr, 2.0, 220.0, 0.5f);
+        Job job;
+        job.settings = [] (int64) { return rfx (kDiv4, true, true, 1.0f, 8.0f); };
+        job.transport = transport;
+        job.block = blocks;
+        const auto out = render (chain, in, job);
+        const float step = maxStep (out, B - 2000, B + 4000);
+        check (allFinite (out) && step < 0.05f, "220 Hz sine at 0.5: no click around the re-anchored boundary", "largest step " + juce::String (step, 4));
+    }
+}
+
+//==============================================================================
 // B5: tempo change; B6: transport jump.
 void testTempoAndJump()
 {
@@ -1143,8 +1232,109 @@ void testProcessor (const juce::File& libraryRoot, bool quick)
         check (l120 == 24000 && l97 == 29691 && l4bars == 0 && lNoAlign == 0 && lOff == 0 && p.getReportedLatencySamples() == 0,
                "reported latency: 1/4 + Grid Align = 24000 at 120 BPM, 29691 at 97; 0 for 4 bars (8 s > 4 s), Align off or Tempo Reverse off",
                juce::String (l120) + " / " + juce::String (l97) + " / " + juce::String (l4bars) + " / " + juce::String (lNoAlign) + " / " + juce::String (lOff));
+        // Regressions: the Grid Align latency is reported at the project's tempo before the first block (saved with the
+        // state), and it does not follow every small tempo move while the transport plays (hysteresis + debounce) or
+        // during an offline render (latched).
+        {
+            struct LatencyCounter : juce::AudioProcessorListener
+            {
+                int changes = 0;
+                void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override {}
+                void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails& d) override { if (d.latencyChanged) ++changes; }
+            };
+            setParam (p, params::id::rfxOn, 1.0f);
+            setParam (p, params::id::rfxAlign, 1.0f);
+            setParam (p, params::id::rfxDivision, (float) kDiv4);
+            head.bpm = 90.0;
+            renderProc (p, &head, {}, 512, 512);
+            p.updateReverseServices();
+            const int l90 = p.getLatencySamples();
+            juce::MemoryBlock state;
+            p.getStateInformation (state);
+            int restored = -1, fallback = -1, firstBlock = -1;
+            {
+                SwellKeysProcessor q;   // a project reopened: state first, then prepareToPlay, no block yet
+                q.setPlayConfigDetails (0, 2, 48000, 512);
+                q.setStateInformation (state.getData(), (int) state.getSize());
+                q.prepareToPlay (48000, 512);
+                restored = q.getLatencySamples();
+            }
+            {
+                // A state saved before the tempo was stored: 120 BPM until the first block, then the real tempo at once
+                // (even while playing).
+                auto xml = juce::AudioProcessor::getXmlFromBinary (state.getData(), (int) state.getSize());
+                xml->removeAttribute ("hostBpm");
+                juce::MemoryBlock old;
+                juce::AudioProcessor::copyXmlToBinary (*xml, old);
+                SwellKeysProcessor q;
+                q.setPlayConfigDetails (0, 2, 48000, 512);
+                q.setStateInformation (old.getData(), (int) old.getSize());
+                q.prepareToPlay (48000, 512);
+                fallback = q.getLatencySamples();
+                SongPlayHead h2;
+                h2.bpm = 90.0;
+                h2.playing = true;
+                q.setPlayHead (&h2);
+                renderProc (q, &h2, {}, 512, 512);
+                q.updateReverseServices();
+                firstBlock = q.getLatencySamples();
+                q.setPlayHead (nullptr);
+            }
+            check (l90 == 32000 && restored == 32000 && fallback == 24000 && firstBlock == 32000,
+                   "Grid Align latency at prepareToPlay of a reopened project: the saved tempo (90 BPM: 32000), not 120 BPM; "
+                   "an older state: 120 BPM, then the first real tempo at once",
+                   juce::String (l90) + " saved, " + juce::String (restored) + " restored; old state " + juce::String (fallback) + " -> " + juce::String (firstBlock));
+
+            // Playing: a tempo ramp 90 -> 94.5 BPM (+5 %) over 5 s of 10 Hz ticks.
+            LatencyCounter counter;
+            p.addListener (&counter);
+            head.playing = true;
+            double ppq = 0.0;
+            bool smallHeld = true;
+            for (int tick = 0; tick < 50; ++tick)
+            {
+                head.bpm = 90.0 + 4.5 * (tick + 1) / 50.0;
+                renderProc (p, &head, {}, 512, 512, ppq);
+                ppq += 512.0 * *head.bpm / (60.0 * 48000.0);
+                p.updateReverseServices();
+                if (tick < 9) smallHeld = smallHeld && p.getLatencySamples() == 32000;   // under 1 %: unchanged
+            }
+            const int afterRamp = p.getLatencySamples(), rampChanges = counter.changes;
+            const int exactEnd = (int) std::llround (60.0 / 94.5 * 48000.0);
+            // The tempo then holds still: the exact value comes back once (after 1 s).
+            for (int tick = 0; tick < 15; ++tick) { renderProc (p, &head, {}, 512, 512, ppq); p.updateReverseServices(); }
+            const bool converged = p.getLatencySamples() == exactEnd && counter.changes <= rampChanges + 1;
+            // A floating tempo (+-0.3 % every tick) while playing: never applied.
+            for (int tick = 0; tick < 30; ++tick)
+            {
+                head.bpm = 94.5 * (tick % 2 == 0 ? 1.003 : 0.997);
+                renderProc (p, &head, {}, 512, 512, ppq);
+                p.updateReverseServices();
+            }
+            const bool jitterIgnored = p.getLatencySamples() == exactEnd;
+            // Offline render: latched, even for a large move.
+            p.setNonRealtime (true);
+            head.bpm = 120.0;
+            for (int tick = 0; tick < 20; ++tick) { renderProc (p, &head, {}, 512, 512, ppq); p.updateReverseServices(); }
+            const bool offlineLatched = p.getLatencySamples() == exactEnd;
+            p.setNonRealtime (false);
+            // Stopped: exact at once.
+            head.playing = false;
+            renderProc (p, &head, {}, 512, 512);
+            p.updateReverseServices();
+            const int stopped = p.getLatencySamples();
+            p.removeListener (&counter);
+            check (smallHeld && rampChanges >= 1 && rampChanges <= 6 && std::abs (afterRamp - exactEnd) <= exactEnd * 3 / 200 && converged && jitterIgnored
+                       && offlineLatched && stopped == 24000,
+                   "Grid Align latency while playing: a +5 % tempo ramp makes at most 6 latency changes (not one per tick), within 1.5 % "
+                   "of exact, exact once the tempo holds still; a floating tempo and an offline render keep it; stopped, exact at once",
+                   juce::String (rampChanges) + " changes over 50 ticks, " + juce::String (afterRamp) + " vs exact " + juce::String (exactEnd)
+                       + ", stopped at 120 BPM: " + juce::String (stopped));
+        }
         setParam (p, params::id::rfxAlign, 0.0f);
+        setParam (p, params::id::rfxOn, 0.0f);
         head.bpm = 120.0;
+        p.updateReverseServices();   // latency back to 0
 
         // Tail: two segments when on.
         setParam (p, params::id::rfxOn, 1.0f);
@@ -1283,7 +1473,9 @@ void runReverseFxTests (const juce::File& libraryRoot, bool quick)
     testBarAnchoring();
     testBlockSizes (quick);
     testGridAlign();
+    testGridAlignExtremeTempo();
     testTempoAndJump();
+    testGridReanchorBackwards();
     testStoppedAndNotes();
     testFadesAndMix();
     testLimitsAndCpu (quick);

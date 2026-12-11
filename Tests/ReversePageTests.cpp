@@ -573,6 +573,25 @@ void testReversePage (SwellKeysProcessor& p, SwellKeysEditor& ed, const juce::St
     const bool syncKnob = a.division.isVisible() && ! a.length.isVisible();
     check (greyedForward && activeReverse && xfadeLoop && xfadePing && syncKnob,
            "Sample Reverse: Forward greys Start/End/Length/Mix, Crossfade only for Reverse + Loop, Sync shows the Division knob");
+
+    // Regression: Fade Out has no effect with Loop on (the voice never ends a pass there): it is greyed then.
+    {
+        auto fadeOutEnabled = [&] (float mode, bool loop)
+        {
+            setParam (p, params::id::rvsMode, mode);
+            setParam (p, params::id::rvsLoop, loop ? 1.0f : 0.0f);
+            pumpMessages (30);
+            page.refresh();
+            return a.fadeOut.isEnabled();
+        };
+        const bool revNoLoop = fadeOutEnabled (1.0f, false), revLoop = fadeOutEnabled (1.0f, true);
+        const bool pingNoLoop = fadeOutEnabled (2.0f, false), pingLoop = fadeOutEnabled (2.0f, true);
+        const bool fwd = fadeOutEnabled (0.0f, false);
+        check (revNoLoop && ! revLoop && pingNoLoop && ! pingLoop && ! fwd,
+               "Sample Reverse: Fade Out greyed with Loop on (Reverse and Ping-Pong) and in Forward, live otherwise",
+               juce::String ("Reverse ") + (revNoLoop ? "on" : "off") + "/" + (revLoop ? "on" : "off") + ", Ping-Pong " + (pingNoLoop ? "on" : "off") + "/"
+                   + (pingLoop ? "on" : "off"));
+    }
     resetReverse (p);
     setParam (p, params::id::rvsMode, 1.0f);
     pumpMessages (30);
@@ -590,6 +609,24 @@ void testReversePage (SwellKeysProcessor& p, SwellKeysEditor& ed, const juce::St
         page.createComponentSnapshot (page.getLocalBounds(), true, 1.0f);
     }
     check (wv.getPeakComputations() == computed && computed > 0, "peaks cached: unchanged over 10 repaints", juce::String (computed) + " computation(s)");
+
+    // Regression: the hidden page holds no instrument (it would keep a dropped, possibly reverse-resident, instrument
+    // in RAM until the page is shown again); shown again, it reads it back.
+    if (inst != nullptr)
+    {
+        const bool heldWhenShown = wv.getHeldInstrument() == inst.get();
+        const int refsShown = inst->getReferenceCount();
+        ed.showPage (SwellKeysEditor::Page::instrument);
+        const bool pageHidden = ! page.isVisible();
+        const bool released = wv.getHeldInstrument() == nullptr && ! wv.getOverlay().hasSample;
+        const int refsHidden = inst->getReferenceCount();
+        ed.showPage (SwellKeysEditor::Page::reverse);
+        page.refresh();
+        const bool back = wv.getHeldInstrument() == inst.get() && wv.getOverlay().hasSample && wv.getOverlay().displayKey == p.getDisplayKey();
+        check (heldWhenShown && pageHidden && released && refsHidden == refsShown - 1 && back,
+               "hidden Reverse page releases the instrument (one reference fewer) and reads it again when shown",
+               "references " + juce::String (refsShown) + " shown -> " + juce::String (refsHidden) + " hidden");
+    }
     if (inst != nullptr && o.hasSample)
     {
         const auto& s = inst->samples[(size_t) o.sampleIndex];
