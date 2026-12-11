@@ -1,4 +1,52 @@
-# Swell Keys — rapport de tests (phases 1–2, 11 décembre 2026)
+# Swell Keys — rapport de tests
+
+## Phase 3 + Delay/Reverb (11 décembre 2026, version 0.2.0, commit 8cc4112)
+
+Mesures sur cette machine (MacBook Pro M4 Pro, macOS 27.2). Journaux : `Tests/out/final-*.txt` (non versionnés).
+
+| Vérification | Résultat |
+|---|---|
+| `SwellKeysTests` synthétiques (sans bibliothèque) | **627 / 627** |
+| `SwellKeysTests` complet sur `Banque & preset` (34 instruments, 2 448 samples, 34 presets) | **730 / 730** |
+| Build Debug AddressSanitizer + UBSan, synthétique | 626 / 627, aucune erreur sanitizer (l'échec est le budget CPU, normal en Debug+ASan) |
+| `auval -v aumu Skys Swel` | AU VALIDATION SUCCEEDED |
+| pluginval, sévérité 10, VST3 installé | SUCCESS |
+| pluginval, sévérité 10, AU installé | SUCCESS (1 avertissement « Current program is -1 », pas un échec) |
+| `SwellKeysHostTest` (VST3 + AU installés) | **24 / 24** |
+
+Phase 3 couverte : presets d'instrument, de bibliothèque et utilisateur (Save, Save As, Rename, Delete vers la
+Corbeille, Import, Reset, EDITED), favoris, récents, tags, recherche sans accents ni casse, filtres, compteur réel,
+aléatoire, précédent/suivant ; état DAW v2 et migration v1 ; plusieurs bibliothèques (Import, Remove, Relocate,
+Rescan), samples manquants signalés et oubliés ; cache LRU ; streaming disque (sortie identique bit à bit à la RAM,
+0 sous-alimentation avec des buffers de 8 192 à +25 demi-tons) ; navigateur et page Library & Settings.
+
+Delay/Reverb couverts : effet éteint = signal sec identique bit à bit ; RT60 de la reverb à ±25 % de Length
+(bande 1 kHz) ; 5 algorithmes mesurablement différents ; pré-delay à l'échantillon près ; premier écho à 0,5 ms près
+(ms et synchro 1/4, 1/8D, 1/8T à 90 et 120 BPM) ; ping-pong ; filtres dans la boucle ; feedback max 60 s stable ;
+allumage/extinction sans clic ; automation aléatoire finie ; 44,1 à 192 kHz ; état et presets. CPU par bloc de 512 à
+48 kHz : delay 8,8 µs, reverb 33 µs, reverb HQ 64 µs, les deux 73 µs (0,68 % du temps réel), 0 quand ils sont éteints.
+
+### Défauts trouvés par les relectures et corrigés
+
+Relecture de la phase 3 (5 relecteurs, chaque défaut vérifié par 2 sceptiques) : 13 défauts confirmés, tous
+corrigés avec un test de régression (commit 6b5899d). Parmi eux : coupures en streaming avec de grands buffers et un
+pitch élevé (anneau doublé à 65 536 trames, 128 Mo alloués seulement si un instrument est streamé) ; preset par
+défaut appliqué par-dessus un projet restauré ; clé d'un preset dupliqué passée à la copie (Save écrasait la copie) ;
+presets d'une bibliothèque importée qui chargeaient l'instrument d'une autre ; index de bibliothèque écrasé par un
+second DAW (corrige le défaut connu de la phase 2) ; dialogue d'une instance qui bloquait les autres fenêtres ;
+Suivant dans Recent qui alternait entre deux presets ; queue de release coupée au bounce.
+
+Relecture des effets (3 relecteurs + enquête ASan) : 4 défauts confirmés, corrigés avec tests (commit 8cc4112) :
+saut de pré-delay qui jouait l'entrée à l'envers (vitesse maintenant limitée) ; glissement du temps de delay qui
+s'arrêtait jusqu'à 2,5 ms à côté de la cible (calcul en double) ; changement d'algorithme ou HQ pendant le silence
+qui perdait l'attaque de la note suivante ; tests de streaming qui plantaient si la bibliothèque disparaissait
+(dossiers temporaires maintenant uniques par processus).
+
+Limites connues : la fenêtre de tags (CallOutBox) bloque toutes les fenêtres tant qu'elle est ouverte ; la queue
+annoncée au DAW n'inclut pas un pitch bend vers le bas ; le silence sous licence verrouillée avec effets n'a pas de
+test automatique (le code sort avant les effets) ; le son des effets n'a été jugé que par mesures, pas à l'oreille.
+
+## Phases 1–2 (11 décembre 2026, version 0.1.0)
 
 Tous les chiffres ci-dessous sont des mesures sur cette machine (MacBook Pro M4 Pro, macOS 27.2), version 0.1.0.
 Les journaux complets sont dans `Tests/out/` (non versionné).
@@ -70,6 +118,6 @@ reste toujours valide). Aucune interface ne permet encore ces corrections.
 - Écoute humaine des 34 instruments (les rendus sont dans `Tests/out/renders/`), en particulier les samples signalés
   dans `MAPPING_REPORT.md` (sons inharmoniques où le détecteur de hauteur hésite).
 - Tests dans FL Studio, Logic, Ableton : seuls pluginval, auval et l'hôte de test ont chargé les plugins.
-- Lecture avec une vraie licence : le produit `swell-keys` n'existe pas encore sur swell-audio.fr ; les tests
-  utilisent le déverrouillage de test.
+- Lecture avec une vraie licence : deux clés `swell-keys` existent sur swell-audio.fr (activation testée sur le serveur,
+  pas encore dans un DAW) ; il n'y a pas encore de produit en boutique. Les tests utilisent le déverrouillage de test.
 - Windows, Universal Binary, signature et notarisation : non faits.
