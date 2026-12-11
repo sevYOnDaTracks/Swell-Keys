@@ -25,6 +25,11 @@ void IconButton::paintButton (juce::Graphics& g, bool over, bool down)
             p.startNewSubPath (c.x - s * 0.8f, c.y - s * 0.8f); p.lineTo (c.x + s * 0.8f, c.y + s * 0.8f);
             p.startNewSubPath (c.x + s * 0.8f, c.y - s * 0.8f); p.lineTo (c.x - s * 0.8f, c.y + s * 0.8f);
             break;
+        case Icon::expand:
+            // An arrow leaving a corner: "open in its page".
+            p.startNewSubPath (c.x - s * 0.9f, c.y + s * 0.9f); p.lineTo (c.x + s * 0.9f, c.y - s * 0.9f);
+            p.startNewSubPath (c.x - s * 0.1f, c.y - s * 0.9f); p.lineTo (c.x + s * 0.9f, c.y - s * 0.9f); p.lineTo (c.x + s * 0.9f, c.y + s * 0.1f);
+            break;
         case Icon::gear:
         {
             const float ro = s * 1.25f, ri = s * 0.95f;

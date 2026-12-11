@@ -1,16 +1,37 @@
 #pragma once
-#include <juce_gui_basics/juce_gui_basics.h>
+#include <juce_audio_processors/juce_audio_processors.h>
+#include "../Components/EffectsPanel.h"
+#include "../Components/IconButton.h"
+
+class SwellKeysProcessor;
 
 namespace swellkeys::ui
 {
-// Detail editor of a rack module (Delay or Reverb): an overlay over the centre column with every parameter of that
-// module at a comfortable size. Close with x, Esc or a second click. Documentation/PHASE5_DESIGN.md §6.2.
-//
-// SCAFFOLD STATE: empty component, never shown (package D implements it).
+// Detail editor of a rack module (Delay or Reverb): an overlay over the centre column (banner + rack) with every
+// parameter of that module at a comfortable size. Close with x, Esc or a second click on the module's name.
+// Documentation/PHASE5_DESIGN.md §6.2.
 class ModuleEditor : public juce::Component
 {
 public:
-    ModuleEditor();
+    explicit ModuleEditor (SwellKeysProcessor&);
     ~ModuleEditor() override;
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    bool keyPressed (const juce::KeyPress&) override;
+    void mouseDown (const juce::MouseEvent&) override {}   // swallows clicks: nothing under the overlay reacts
+
+    // Shows the editor of "delay" or "reverb" (false for any other module: nothing shown).
+    bool open (const juce::String& moduleId);
+    void close();
+    bool isOpen() const noexcept { return isVisible() && panel != nullptr; }
+    const juce::String& getModuleId() const noexcept { return shownId; }
+    EffectsPanel* getPanel() const noexcept { return panel.get(); }
+    std::function<void()> onClose;   // after close()
+
+private:
+    SwellKeysProcessor& proc;
+    std::unique_ptr<EffectsPanel> panel;
+    IconButton closeButton { IconButton::Icon::close, "Close the details (Esc)" };
+    juce::String shownId;
 };
 }
