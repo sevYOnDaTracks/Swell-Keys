@@ -41,26 +41,26 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
             .withStringFromValueFunction ([] (float v, int) { return v <= -59.9f ? String ("-inf dB") : String (v, 1) + " dB"; })));
 
     auto timeAttr = AudioParameterFloatAttributes().withStringFromValueFunction (secondsText).withValueFromStringFunction (secondsFromText);
-    layout.add (std::make_unique<AudioParameterFloat> (pid (id::attack),  "Attack",  timeRange (0.0f, 10.0f, 0.5f), 0.0f, timeAttr));
-    layout.add (std::make_unique<AudioParameterFloat> (pid (id::decay),   "Decay",   timeRange (0.005f, 20.0f, 2.0f), 2.0f, timeAttr));
-    layout.add (std::make_unique<AudioParameterFloat> (pid (id::sustain), "Sustain", NormalisableRange<float> (0.0f, 100.0f, 0.1f), 100.0f,
+    layout.add (std::make_unique<AudioParameterFloat> (pid (id::attack),  "Attack",  timeRange (0.0f, 10.0f, 0.5f), defaults::attack, timeAttr));
+    layout.add (std::make_unique<AudioParameterFloat> (pid (id::decay),   "Decay",   timeRange (0.005f, 20.0f, 2.0f), defaults::decay, timeAttr));
+    layout.add (std::make_unique<AudioParameterFloat> (pid (id::sustain), "Sustain", NormalisableRange<float> (0.0f, 100.0f, 0.1f), defaults::sustain,
         AudioParameterFloatAttributes().withLabel ("%").withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v)) + " %"; })));
-    layout.add (std::make_unique<AudioParameterFloat> (pid (id::release), "Release", timeRange (0.005f, 20.0f, 1.5f), 0.45f, timeAttr));
-    layout.add (std::make_unique<AudioParameterChoice> (pid (id::envCurve), "Envelope Curve", StringArray { "Linear", "Exponential" }, 1));
-    layout.add (std::make_unique<AudioParameterChoice> (pid (id::polyphony), "Polyphony", StringArray { "32", "64", "128", "256" }, 2));
-    layout.add (std::make_unique<AudioParameterInt> (pid (id::transpose), "Transpose", -24, 24, 0,
+    layout.add (std::make_unique<AudioParameterFloat> (pid (id::release), "Release", timeRange (0.005f, 20.0f, 1.5f), defaults::release, timeAttr));
+    layout.add (std::make_unique<AudioParameterChoice> (pid (id::envCurve), "Envelope Curve", StringArray { "Linear", "Exponential" }, defaults::envCurve));
+    layout.add (std::make_unique<AudioParameterChoice> (pid (id::polyphony), "Polyphony", StringArray { "32", "64", "128", "256" }, defaults::polyphony));
+    layout.add (std::make_unique<AudioParameterInt> (pid (id::transpose), "Transpose", -24, 24, defaults::transpose,
         AudioParameterIntAttributes().withStringFromValueFunction ([] (int v, int) { return (v > 0 ? "+" : "") + String (v) + " st"; })));
-    layout.add (std::make_unique<AudioParameterFloat> (pid (id::fineTune), "Fine Tune", NormalisableRange<float> (-100.0f, 100.0f, 0.1f), 0.0f,
+    layout.add (std::make_unique<AudioParameterFloat> (pid (id::fineTune), "Fine Tune", NormalisableRange<float> (-100.0f, 100.0f, 0.1f), defaults::fineTune,
         AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return (v > 0 ? "+" : "") + String (v, 1) + " ct"; })));
-    layout.add (std::make_unique<AudioParameterInt> (pid (id::pitchBendRange), "Pitch Bend Range", 0, 24, 2,
+    layout.add (std::make_unique<AudioParameterInt> (pid (id::pitchBendRange), "Pitch Bend Range", 0, 24, defaults::bendRange,
         AudioParameterIntAttributes().withStringFromValueFunction ([] (int v, int) { return String (v) + " st"; })));
-    layout.add (std::make_unique<AudioParameterFloat> (pid (id::velocitySens), "Velocity Sensitivity", NormalisableRange<float> (0.0f, 100.0f, 0.1f), 85.0f,
+    layout.add (std::make_unique<AudioParameterFloat> (pid (id::velocitySens), "Velocity Sensitivity", NormalisableRange<float> (0.0f, 100.0f, 0.1f), defaults::velocitySens,
         AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v)) + " %"; })));
-    // ---- Effects (version hint 2). On by default, at a light setting (params::defaults): every preset that does not store
-    // its own effect settings (instrument presets, library presets without them, user presets saved before the effects
-    // existed) applies these defaults, so an instrument never sounds flat and dry. A preset that stores them keeps its
-    // own values (off included). A project saved before the effects existed restores them off (setStateInformation).
-    // Measured levels: Documentation/TEST_REPORT.md and the "light effects" tests.
+    // ---- Effects (version hint 2). On by default, at the owner's settings (params::defaults): every preset that does not
+    // store its own effect settings (instrument presets, library presets without them, user presets saved before the
+    // effects existed) applies these defaults, so every instrument sits in the same modern space. A preset that stores
+    // them keeps its own values (off included). A project saved before the effects existed restores them off
+    // (setStateInformation). Measured levels: Documentation/TEST_REPORT.md and the "default effects" tests.
     auto number = [] (const String& t) { return t.retainCharacters ("0123456789.,-").replaceCharacter (',', '.').getFloatValue(); };
     auto percent = AudioParameterFloatAttributes().withLabel ("%")
                        .withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v)) + " %"; })

@@ -1,8 +1,11 @@
 #include "InstrumentLoader.h"
 #include "SampleAnalysis.h"
 #include "SampleDecode.h"
+#include "../VoiceManager/Envelope.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <algorithm>
+#include <cmath>
+#include <map>
 
 namespace swellkeys
 {
@@ -141,6 +144,211 @@ double reverseResidentSecondsFor (const InstrumentEntry& entry, const LoadOption
     return lo;
 }
 
+namespace
+{
+// Adds one voice to outL / outR from output frame 'from' on: linear interpolation from 'startPos', 'ramp' = the start
+// of the default envelope (then full level). Reads l / r up to index 'last' + 1.
+template <typename T>
+void addVoice (const T* l, const T* r, float scale, double startPos, double inc, juce::int64 last, bool looping,
+               juce::int64 loopStart, juce::int64 loopEnd, int from, const std::vector<float>& ramp, float* outL, float* outR, int length) noexcept
+{
+    double pos = startPos;
+    for (int t = from; t < length; ++t, pos += inc)
+    {
+        if (looping && pos >= (double) loopEnd)
+            pos = (double) loopStart + std::fmod (pos - (double) loopStart, (double) (loopEnd - loopStart));
+        const auto idx = (juce::int64) pos;
+        if (idx >= last) break;
+        const auto age = (size_t) (t - from);
+        const float g = age < ramp.size() ? scale * ramp[age] : scale;
+        const float frac = (float) (pos - (double) idx);
+        const float l0 = (float) l[idx], r0 = (float) r[idx];
+        outL[t] += g * (l0 + frac * ((float) l[idx + 1] - l0));
+        outR[t] += g * (r0 + frac * ((float) r[idx + 1] - r0));
+    }
+}
+
+// Frames [startFrame, startFrame + frames) of a streamed sample as float: the resident part from RAM, the rest decoded
+// from its file with the same conversion as the streamer (SampleDecode.h). A file that cannot be read (or changed
+// since the load) leaves zeros after the resident part.
+void readStreamed (const SampleData& s, juce::int64 frames, std::vector<float>& l, std::vector<float>& r)
+{
+    frames = juce::jmax<juce::int64> (0, juce::jmin (frames, s.endFrame - s.startFrame));
+    l.assign ((size_t) frames + 2, 0.0f);
+    r.assign ((size_t) frames + 2, 0.0f);
+    const float scale = s.isInt16 ? 1.0f / 32768.0f : 1.0f;
+    juce::int64 f = 0;
+    for (; f < frames && s.startFrame + f < s.numFrames; ++f)
+    {
+        const auto j = s.startFrame + f;
+        l[(size_t) f] = s.isInt16 ? scale * (float) s.channel16 (0)[j] : s.channel32 (0)[j];
+        r[(size_t) f] = s.isInt16 ? scale * (float) s.channel16 (1)[j] : s.channel32 (1)[j];
+    }
+    if (f >= frames || s.stream == nullptr) return;
+    const auto& src = *s.stream;
+    if (src.file.getSize() != src.fileSize || src.file.getLastModificationTime().toMilliseconds() != src.modTime) return;
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (src.file));
+    if (reader == nullptr || decode::channelsFor (*reader) != s.numChannels || decode::storesInt16 (*reader) != s.isInt16) return;
+    const int n = (int) (frames - f);
+    const auto pos = s.startFrame + f;
+    if (s.isInt16)
+    {
+        std::vector<juce::int16> a ((size_t) n), b ((size_t) n);
+        std::vector<int> scratch ((size_t) n * 2);
+        juce::int16* d[2] = { a.data(), s.numChannels > 1 ? b.data() : a.data() };
+        if (! decode::readInt16 (*reader, s.numChannels, pos, n, scratch.data(), d)) return;
+        for (int i = 0; i < n; ++i) { l[(size_t) (f + i)] = scale * (float) d[0][i]; r[(size_t) (f + i)] = scale * (float) d[1][i]; }
+    }
+    else
+    {
+        juce::AudioBuffer<float> scratch;
+        std::vector<float> a ((size_t) n), b ((size_t) n);
+        float* d[2] = { a.data(), s.numChannels > 1 ? b.data() : a.data() };
+        if (! decode::readFloat (*reader, s.numChannels, pos, n, scratch, d)) return;
+        for (int i = 0; i < n; ++i) { l[(size_t) (f + i)] = d[0][i]; r[(size_t) (f + i)] = d[1][i]; }
+    }
+}
+}
+
+std::vector<LoudGesture> loudPlayingGestures()
+{
+    // Gestures: two-hand chords (open left hand + close right hand, major and minor) on every root of the two lower
+    // octaves; ten adjacent keys (palm / forearm cluster) anywhere in the middle register; pedalled arpeggios over
+    // four octaves, a note every 40 ms. Each is followed long enough (1.25 s) for slow attacks and sustained sounds
+    // whose partials drift into phase to reach their peak.
+    constexpr double rate = LoudGesture::kRate;
+    const int hold = (int) (1.25 * rate), arpStep = (int) (0.04 * rate);
+    std::vector<LoudGesture> gestures;
+    const int shapes[2][10] = { { 0, 7, 12, 16, 19, 24, 28, 31, 36, 40 }, { 0, 7, 12, 15, 19, 24, 27, 31, 36, 39 } };
+    for (auto& shape : shapes)
+        for (int base = 28; base <= 48; ++base)
+        {
+            LoudGesture g { {}, hold };
+            for (int iv : shape) g.notes.push_back ({ base + iv, 0 });
+            gestures.push_back (std::move (g));
+        }
+    for (int base = 48; base <= 75; ++base)
+    {
+        LoudGesture g { {}, hold };
+        for (int k = 0; k < 10; ++k) g.notes.push_back ({ base + k, 0 });
+        gestures.push_back (std::move (g));
+    }
+    for (int base = 28; base <= 48; base += 4)
+    {
+        LoudGesture g { {}, 15 * arpStep + hold };
+        const int tones[] = { 0, 4, 7 };
+        for (int i = 0; i < 16; ++i) g.notes.push_back ({ base + 12 * (i / 3) + tones[i % 3], i * arpStep });
+        gestures.push_back (std::move (g));
+    }
+    return gestures;
+}
+
+float estimateLoudPlayingPeakDb (const Instrument& inst) { return estimateGesturePeakDb (inst, loudPlayingGestures()); }
+
+float estimateGesturePeakDb (const Instrument& inst, const std::vector<LoudGesture>& gestures)
+{
+    // Short renders of what a pianist plays loud, at velocity 127, straight from the decoded samples: the key map,
+    // layered zones and round robins choose the samples exactly as the voices do; the default envelope (its 0.3 ms
+    // minimum attack, then flat at full level), linear interpolation at 48 kHz (the engine uses Hermite interpolation
+    // at the host rate: Tests/LevelTests.cpp checks the rendered peaks against this estimate at 48 kHz and between
+    // 44.1, 48 and 96 kHz). Streamed samples are read past their resident part from their files, so RAM, streamed and
+    // cached loads agree whatever the preload setting.
+    constexpr double rate = LoudGesture::kRate;
+
+    // Round robins: every step of the rotation (all keys on the same step), up to four.
+    int cand[KeyMap::kMaxCandidates];
+    int rotations = 1;
+    for (int k = 0; k < 128; ++k)
+    {
+        const int n = inst.keyMap.find (inst.zones, k, 127, false, cand);
+        for (int i = 0; i < n; ++i)
+            if (inst.zones[(size_t) cand[i]].roundRobin > 0) rotations = juce::jmax (rotations, juce::jmin (4, n));
+    }
+
+    // The voices of every gesture: zone, playback increment, start frame in the gesture.
+    struct Voice { int zone; int gesture; int at; double inc; };
+    std::vector<Voice> voices;
+    for (int rotation = 0; rotation < rotations; ++rotation)
+        for (int gi = 0; gi < (int) gestures.size(); ++gi)
+            for (auto& note : gestures[(size_t) gi].notes)
+            {
+                if (! juce::isPositiveAndBelow (note.key, 128) || note.at < 0) continue;
+                const int n = inst.keyMap.find (inst.zones, note.key, 127, false, cand);
+                bool rr = false;
+                for (int i = 0; i < n; ++i) rr |= inst.zones[(size_t) cand[i]].roundRobin > 0;
+                for (int i = 0; i < n; ++i)
+                {
+                    if (rr && i != rotation % n) continue;   // round robin: one candidate sounds, otherwise all (layers)
+                    const auto& z = inst.zones[(size_t) cand[i]];
+                    if (! juce::isPositiveAndBelow (z.sampleIndex, (int) inst.samples.size())) continue;
+                    const auto& s = inst.samples[(size_t) z.sampleIndex];
+                    if (s.numFrames < 2 || s.numChannels <= 0 || s.sampleRate <= 0) continue;
+                    const double inc = s.sampleRate / rate * std::exp2 (((double) (note.key - z.rootNote) - (double) z.tuneCents * 0.01) / 12.0);
+                    voices.push_back ({ cand[i], gi + rotation * (int) gestures.size(), note.at, inc });
+                }
+            }
+
+    // Streamed samples: the frames the gestures need, read once.
+    std::map<int, std::pair<std::vector<float>, std::vector<float>>> streamed;
+    {
+        std::map<int, juce::int64> need;
+        for (auto& v : voices)
+        {
+            const int si = inst.zones[(size_t) v.zone].sampleIndex;
+            if (! inst.samples[(size_t) si].isStreamed()) continue;
+            const auto frames = (juce::int64) std::ceil ((gestures[(size_t) v.gesture % gestures.size()].length - v.at) * v.inc) + 2;
+            need[si] = juce::jmax (need[si], frames);
+        }
+        for (auto& [si, frames] : need)
+        {
+            auto& buf = streamed[si];
+            readStreamed (inst.samples[(size_t) si], frames, buf.first, buf.second);
+        }
+    }
+
+    std::vector<float> ramp;   // the default envelope's attack (Envelope::kMinAttack), as the voices play it
+    {
+        Envelope env;
+        env.setSampleRate (rate);
+        env.noteOn ({});
+        for (float v = env.next(); v < 1.0f && ramp.size() < 4096; v = env.next()) ramp.push_back (v);
+    }
+
+    std::vector<float> outL, outR;
+    float peak = 0.0f;
+    size_t vi = 0;
+    for (int g = 0; g < rotations * (int) gestures.size(); ++g)
+    {
+        const int length = gestures[(size_t) g % gestures.size()].length;
+        outL.assign ((size_t) length, 0.0f);
+        outR.assign ((size_t) length, 0.0f);
+        for (; vi < voices.size() && voices[vi].gesture == g; ++vi)
+        {
+            const auto& v = voices[vi];
+            const auto& s = inst.samples[(size_t) inst.zones[(size_t) v.zone].sampleIndex];
+            if (s.isStreamed())
+            {
+                const auto& buf = streamed[inst.zones[(size_t) v.zone].sampleIndex];   // never loops
+                addVoice (buf.first.data(), buf.second.data(), 1.0f, 0.0, v.inc, (juce::int64) buf.first.size() - 2, false, 0, 0,
+                          v.at, ramp, outL.data(), outR.data(), length);
+            }
+            else
+            {
+                const bool looping = s.hasLoop && s.loopEnd - s.loopStart >= 2;
+                const auto last = juce::jmin (s.numFrames, s.endFrame) - 1;
+                if (s.isInt16) addVoice (s.channel16 (0), s.channel16 (1), 1.0f / 32768.0f, (double) s.startFrame, v.inc, last, looping, s.loopStart, s.loopEnd,
+                                         v.at, ramp, outL.data(), outR.data(), length);
+                else           addVoice (s.channel32 (0), s.channel32 (1), 1.0f, (double) s.startFrame, v.inc, last, looping, s.loopStart, s.loopEnd,
+                                         v.at, ramp, outL.data(), outR.data(), length);
+            }
+        }
+        for (int t = 0; t < length; ++t) peak = juce::jmax (peak, std::abs (outL[(size_t) t]), std::abs (outR[(size_t) t]));
+    }
+    return juce::Decibels::gainToDecibels (peak, -150.0f);
+}
+
 juce::int64 estimateDecodedBytes (const InstrumentEntry& entry)
 {
     juce::int64 b = 0;
@@ -174,8 +382,10 @@ void finaliseInstrument (Instrument& inst, const std::vector<int>& roots, const 
     for (auto& z : inst.zones) if (! z.isRelease) { inst.lowestRoot = juce::jmin (inst.lowestRoot, z.rootNote); inst.highestRoot = juce::jmax (inst.highestRoot, z.rootNote); }
 
     // Loudness matching: median attack RMS of the notes in the middle of the keyboard (C3..C6, C4 = 60),
-    // brought to the target, limited so the loudest note keeps headroom.
+    // brought to the target, limited so the loudest note and loud playing (see below) keep headroom.
     inst.levelGain = 1.0f; inst.levelGainDb = 0.0f;
+    inst.loudnessDb = inst.loudPlayingPeakDb = -150.0f;
+    inst.headroomCutDb = 0.0f;
     if (opt.loudnessMatch)
     {
         std::vector<float> mid, all;
@@ -194,8 +404,19 @@ void finaliseInstrument (Instrument& inst, const std::vector<int>& roots, const 
             const float median = v[v.size() / 2];
             float g = juce::jlimit (-opt.maxGainDb, opt.maxGainDb, opt.targetAttackRmsDb - median);
             g = juce::jmin (g, opt.maxPeakAfterGainDb - maxPeak);
+            // Loud playing: chords, clusters and pedalled arpeggios add synchronous attacks (high crest factor
+            // instruments: mallets, plucks), far above the single loudest note. Their estimated peak is capped a few
+            // dB above the output limiter's ceiling: the limiter takes those dB off the attacks.
+            const float loudPeak = estimateLoudPlayingPeakDb (inst);
+            if (loudPeak > -150.0f && g > opt.maxLoudPlayingPeakDb - loudPeak)
+            {
+                inst.headroomCutDb = g - (opt.maxLoudPlayingPeakDb - loudPeak);
+                g = opt.maxLoudPlayingPeakDb - loudPeak;
+            }
             inst.levelGainDb = g;
             inst.levelGain = juce::Decibels::decibelsToGain (g);
+            inst.loudnessDb = median + g;
+            inst.loudPlayingPeakDb = loudPeak + g;
         }
     }
 }

@@ -17,8 +17,14 @@ struct LoadOptions
 
     int maxStretchSemitones = 24;           // keys beyond the sampled range are transposed this far at most
     bool loudnessMatch = true;              // bring every instrument to the same attack loudness
-    float targetAttackRmsDb = -25.0f;       // reference loudness of a single note (calibrated, see docs)
-    float maxPeakAfterGainDb = -6.0f;       // never push the loudest note above this
+    float targetAttackRmsDb = -23.0f;       // reference loudness of a single note (calibrated, see Documentation/TEST_REPORT.md)
+    float maxPeakAfterGainDb = -3.0f;       // never push the loudest single note above this (2 dB under the output limiter)
+    // Nor the estimated peak of loud playing at velocity 127 (chords / clusters / arpeggios, see below), entering the
+    // output limiter (ceiling -1 dBFS sample peak, Engine/Effects/OutputLimiter.h): the limiter takes about 4 dB off
+    // those gestures released after 1.5 s, up to about 5 dB when they are held 3 s (sustained partials and effects
+    // keep building up), and at most a few tenths of a dB off a ten-note chord at velocity 100 (measured on 3 of 34
+    // instruments when held; see Documentation/TEST_REPORT.md).
+    float maxLoudPlayingPeakDb = 3.5f;
     float maxGainDb = 12.0f;                // limits of the loudness correction
     bool trimLeadingSilence = true;         // start playback at the analysed onset (files untouched)
     // Sample Reverse (phase 5, package A): when > 0, a streamed sample keeps frames
@@ -59,6 +65,24 @@ struct LoadResult
 // 'cancel' is polled between files; 'progress' receives 0..1.
 LoadResult loadInstrument (const InstrumentEntry& entry, const juce::File& libraryRoot, const LoadOptions&,
                            std::function<bool()> cancel, std::atomic<float>* progress);
+
+// Peak (dBFS, before the level gain) of loud playing estimated from the decoded samples: short renders at velocity
+// 127 of two-hand chords, ten-key clusters in the middle register and pedalled arpeggios, through the key map (round
+// robins, layers) with the default envelope. Streamed samples are read past their resident part from their files
+// (loader thread only), so RAM, streamed and cached loads agree. Deterministic, a few tens of milliseconds.
+// -150 if nothing sounds.
+float estimateLoudPlayingPeakDb (const Instrument&);
+
+// The gestures behind that estimate, and the same estimate for any list of gestures (tests: compare with the engine).
+struct LoudGesture
+{
+    static constexpr double kRate = 48000.0;   // the estimate's render rate (frames below)
+    struct Note { int key; int at; };          // struck at velocity 127, held to the end of the gesture
+    std::vector<Note> notes;
+    int length = 0;
+};
+std::vector<LoudGesture> loudPlayingGestures();
+float estimateGesturePeakDb (const Instrument&, const std::vector<LoudGesture>&);
 
 // Decoded size in RAM of every sample of the entry if nothing were streamed (from the scanned headers).
 juce::int64 estimateDecodedBytes (const InstrumentEntry&);

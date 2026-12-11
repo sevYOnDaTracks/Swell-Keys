@@ -54,7 +54,9 @@ option(SWELL_BUILD_TESTS "Build the offline engine tests, the host test and the 
 juce_add_binary_data(SwellKeysAssets SOURCES
     Assets/Branding/swell_logo.png
     Assets/Branding/swell_mark.png
-    Assets/Metadata/display_names.json)
+    Assets/Metadata/display_names.json
+    Resources/Fonts/geist_regular.ttf      # Geist, SIL Open Font License 1.1 (Resources/Fonts/OFL.txt)
+    Resources/Fonts/geist_semibold.ttf)
 
 # Instrument artwork: every image of Resources/Illustrations (found by name at run time, see Source/UI/Illustrations.h:
 # "Category - <category folder>.jpg", "<category folder> - <instrument name>.jpg"). A new image is picked up by the next build.
@@ -146,7 +148,7 @@ if(SWELL_BUILD_TESTS)
     enable_testing()
     # Offline engine tests: library scan, mapping, voices, sustain, stealing, state, renders.
     juce_add_console_app(SwellKeysTests PRODUCT_NAME "SwellKeysTests")
-    target_sources(SwellKeysTests PRIVATE Tests/EngineTests.cpp Tests/PresetTests.cpp Tests/LibraryTests.cpp Tests/StreamingTests.cpp Tests/FxTests.cpp Tests/IllustrationTests.cpp)
+    target_sources(SwellKeysTests PRIVATE Tests/EngineTests.cpp Tests/PresetTests.cpp Tests/LibraryTests.cpp Tests/StreamingTests.cpp Tests/FxTests.cpp Tests/IllustrationTests.cpp Tests/LevelTests.cpp Tests/StandaloneHeaders.cpp)
     # Phase 5 (Reverse): integration (scaffold) + one file per work package (A sample, B tempo FX, C reverse reverb, D UI).
     target_sources(SwellKeysTests PRIVATE Tests/ReverseTests.cpp Tests/ReverseSampleTests.cpp Tests/ReverseFxTests.cpp Tests/ReverseReverbTests.cpp Tests/ReversePageTests.cpp)
     target_include_directories(SwellKeysTests PRIVATE "${SWELL_JUCE_DIR}/modules")

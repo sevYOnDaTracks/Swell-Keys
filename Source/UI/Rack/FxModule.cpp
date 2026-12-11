@@ -49,7 +49,7 @@ void FxModule::setHeaderBadge (const juce::String& text)
     repaint (getHeaderBounds());
 }
 
-float FxModule::titleWidth() const { return spacedTextWidth (title, uiFont (kTitleFont, true), kTitleKerning); }
+float FxModule::titleWidth() const { return spacedTextWidth (title, uiFont (kTitleFont, true), capsTracking (title, kTitleKerning)); }
 
 void FxModule::resized()
 {
@@ -74,7 +74,7 @@ void FxModule::resized()
     badgeArea = {};
     if (badge.isNotEmpty())
     {
-        const int bw = (int) std::ceil (spacedTextWidth (badge, uiFont (kBadgeFont, true), 0.12f)) + 12;
+        const int bw = (int) std::ceil (spacedTextWidth (badge, uiFont (kBadgeFont, true), capsTracking (badge, 0.12f))) + 12;
         badgeArea = { dotX + kDot + 6, header.getCentreY() - 9, bw, 18 };
     }
     layoutBody (getBodyBounds().reduced (kPad, 0).withTrimmedTop (8).withTrimmedBottom (kPad));
@@ -211,7 +211,7 @@ void FxModule::paint (juce::Graphics& g)
     const auto header = getHeaderBounds().toFloat();
     const float tx = (float) expandArea.getX() + 2.0f;
     g.setColour (on ? (hoverExpand ? colours::glow : colours::text) : colours::textDim);
-    drawSpacedText (g, title, { tx, header.getY(), titleWidth() + 4.0f, header.getHeight() }, uiFont (kTitleFont, true), kTitleKerning,
+    drawSpacedText (g, title, { tx, header.getY(), titleWidth() + 4.0f, header.getHeight() }, uiFont (kTitleFont, true), capsTracking (title, kTitleKerning),
                     juce::Justification::centredLeft);
     if (canExpand())
     {
@@ -244,7 +244,7 @@ void FxModule::paint (juce::Graphics& g)
         g.setColour (colours::champagne.withAlpha (0.8f));
         g.drawRoundedRectangle (b.reduced (0.5f), b.getHeight() * 0.5f, 1.0f);
         g.setColour (colours::glow);
-        drawSpacedText (g, badge, b, uiFont (kBadgeFont, true), 0.12f, juce::Justification::centred);
+        drawSpacedText (g, badge, b, uiFont (kBadgeFont, true), capsTracking (badge, 0.12f), juce::Justification::centred);
     }
     g.setColour (colours::border.withAlpha (0.55f));
     g.fillRect (r.getX() + 12.0f, header.getBottom() - 0.5f, r.getWidth() - 24.0f, 1.0f);

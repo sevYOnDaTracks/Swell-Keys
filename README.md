@@ -22,6 +22,8 @@ Tools/uninstall.sh [--all]                                         # --all : ré
 Autres outils (dans `build/…_artefacts/Release/`) :
 
 - `SwellKeysTests <bibliothèque> [--quick] [--report fichier.md]` — tests du moteur (synthétiques + vraie bibliothèque).
+  `--level-only` : seulement les niveaux de sortie (tableau par instrument : volume apparié, accords, clusters,
+  arpèges, glissando, réduction du limiteur, crête vraie, contrôle de distorsion).
 - `SwellKeysTests <bibliothèque> --screenshots Tests/out/screenshots` — captures PNG 1440×810 de l'interface (vue
   principale, favoris, recherche, Library & Settings, fenêtre Save As, `art-*.png` : chaque illustration dans le
   bandeau et les vignettes du navigateur) avec la vraie bibliothèque ; presets et
@@ -48,16 +50,52 @@ Résultats mesurés et défauts corrigés : `Documentation/TEST_REPORT.md`.
   `UserData.json` (dossier de support), partagés par toutes les instances.
 - Charger un preset règle **tous** les paramètres (valeur du preset, sinon valeur par défaut) comme des gestes
   d'automation. Un preset dont l'instrument manque applique ses réglages, reste muet et l'affiche.
-- Reverb et Delay sont **allumés en léger par défaut** : tout preset qui ne stocke pas ses propres effets (presets
-  d'instrument, `.skpreset` de bibliothèque sans effets, anciens presets utilisateur) et toute nouvelle instance les
-  chargent (Reverb Hall HQ 16 %, 1,8 s ; Delay 1/8D synchro, feedback 20 %, mix 9 %, Ping-Pong). Ils ajoutent
-  environ −14 dB d'énergie sous le signal sec pendant la note (mesuré sur les instruments réels, voir
-  `Documentation/TEST_REPORT.md`). Un preset enregistré avec ses effets (éteints compris) garde ses valeurs.
+- Réglages par défaut = ceux du propriétaire, réglés à l'oreille (« moderne, tous les presets dans le même registre ;
+  l'utilisateur baissera lui-même ») : tout preset qui ne stocke pas ses propres valeurs (presets d'instrument,
+  `.skpreset` de bibliothèque sans ces valeurs, anciens presets utilisateur) et toute nouvelle instance les chargent
+  (`params::defaults`) :
+  - Delay allumé, Ping-Pong, synchro 1/4 (484 ms à 124 BPM ; 375 ms hors synchro), mix 10 %, feedback 20 %,
+    largeur 80 %, coupe-bas 250 Hz, coupe-haut 4,50 kHz ;
+  - Reverb allumée, Ambient, HQ, mix 25 %, longueur 3,27 s, taille 70 %, pré-delay 15 ms, tone 60 %, damping 50 %,
+    largeur 100 % ;
+  - Amp Envelope : attaque 0 ms, decay 2,00 s, sustain 100 %, release 450 ms, courbe **Linéaire** (LIN) ;
+  - Playing : vélocité 85 %, transposition 0, fine 0, bend 2 demi-tons, 128 voix.
+  Les effets ajoutent environ −9 à −10 dB d'énergie sous le signal sec pendant la note, le même registre sur tous
+  les instruments mesurés (voir `Documentation/TEST_REPORT.md`). Un preset qui stocke ses valeurs (effets éteints,
+  courbe Exponentielle…) les garde.
 - Les paramètres du Reverse (`rvs*`, `rfx*`, `rrv*`) sont enregistrés dans les presets et les projets ; un preset ou
   un projet qui ne les contient pas les remet aux valeurs par défaut (tout éteint, lecture Forward).
 - Projet DAW (état v2) : paramètres du projet (jamais remplacés par ceux du preset), clé, nom et valeurs du preset
   (pour « EDITED » et Reset). Les projets de la phase 2 (v1) sont migrés vers le preset de leur instrument. Un projet
-  enregistré avant l'arrivée des effets les rouvre éteints (le mix ne change pas).
+  enregistré avant l'arrivée des effets les rouvre éteints (le mix ne change pas). Chaque projet enregistre tous les
+  paramètres : un ancien projet garde sa courbe d'enveloppe (Exponentielle, l'ancien défaut) et ses effets tels
+  quels ; pour un projet v1, « EDITED » et Reset se réfèrent à la courbe Exponentielle de l'époque.
+
+## Niveau de sortie
+
+- Égalisation : chaque instrument est amené au même volume d'attaque (note seule, **−23 dB RMS**, médiane du
+  médium ; −25 dB à la phase des effets légers, −28,8 dB de médiane avant cette révision), la note la plus forte
+  restant à −3 dBFS au plus. Au chargement, le plugin estime à partir des samples la crête d'accords à deux mains,
+  de clusters de 10 touches et d'arpèges à la pédale joués à vélocité 127 (≈ 80 ms par instrument, aucun nom codé en
+  dur) et plafonne le gain pour que cette crête reste à **+3,5 dBFS avant le limiteur**
+  (`LoadOptions::maxLoudPlayingPeakDb`) : le limiteur retire ces quelques dB des attaques au lieu de baisser tout
+  l'instrument. Les instruments à très forte crête (Classic marimba, Phonia, Energy, Cliquer) restent plus bas
+  (volume apparié jusqu'à 7,7 dB sous les autres ; note seule C4 rendue avec effets : 15,8 dB d'écart entre la plus
+  faible et la plus forte, 5,5 dB sur les 80 % centraux) : les monter davantage ferait agir le limiteur en jeu
+  normal. L'égalisation reste donc incomplète.
+- **Limiteur à anticipation** en toute fin de chaîne (`Engine/Effects/OutputLimiter.h`) : plafond −1 dBFS en crête
+  **échantillon** ; détection suréchantillonnée 4× qui limite aussi la plupart des crêtes inter-échantillons, mais
+  sans garantie en crête vraie (−0,92 dBTP au plus sur la bibliothèque, +0,6 dBTP sur du bruit blanc pleine bande
+  synthétique 12 dB au-dessus du plafond) ; anticipation de 1,5 ms (latence annoncée à l'hôte, qui la compense),
+  rampe de gain douce, maintien 20 ms, relâchement adapté au programme (50 ms après une attaque, 400 ms si la
+  réduction dure, à toute profondeur et à toute fréquence d'échantillonnage), stéréo lié, aucune allocation. Sous
+  le plafond il ne multiplie pas : sortie = entrée retardée, au bit près (après une réduction, le retour exact à
+  l'unité prend 1,2 à 6 s, la réduction résiduelle étant alors de quelques centièmes de dB). Mesuré sur les 34
+  instruments avec les effets par défaut : jamais d'action sur une note seule ; accord de 10 notes à vélocité 100 :
+  0,3 dB au plus (2 instruments relâché à 1,5 s, 3 tenu 3 s) ; gestes fortissimo à 10 notes : 4,1 dB au plus
+  relâchés à 1,5 s, **5,1 dB** quand ils sont tenus 3 s (arpège à la pédale sur Uzi) ; 5,1 dB sur un glissando de
+  20 notes ; sortie ≤ −1 dBFS en échantillon, ≤ −0,92 dBTP.
+- Mesures avant / après pour les 34 instruments : `Documentation/TEST_REPORT.md`.
 
 ## La bibliothèque
 
@@ -95,14 +133,15 @@ segment de retard (Tempo Reverse), soit annoncé honnêtement (latence rapporté
   ce qui est déjà en RAM. Le thread audio n'attend jamais.
 - **Tempo Reverse FX** (module REVERSE du rack) : le segment *k* rejoue le segment *k−1* à l'envers. Grille calée sur
   les mesures du DAW quand Sync est actif et que le transport joue (1/32 à 4 mesures, ou Free), sinon libre, ou ancrée
-  sur la note quand Continuous est éteint. Fade In / Fade Out, crossfade, Mix. Latence 0 par défaut (le son retourné
-  arrive honnêtement un segment plus tard) ; **Grid Align** rapporte au DAW une latence d'un segment (au plus 4 s) et
-  retarde le son sec d'autant.
+  sur la note quand Continuous est éteint. Fade In / Fade Out, crossfade, Mix. Aucune latence ajoutée par défaut (le son
+  retourné arrive honnêtement un segment plus tard) ; **Grid Align** ajoute au DAW une latence d'un segment (au plus
+  4 s) et retarde le son sec d'autant. Latence annoncée = anticipation du limiteur (1,5 ms) + segment Grid Align.
 - **Reverse Reverb** : vraie reverb inversée sans latence (convolution d'une réponse impulsionnelle générée, montante
   et décorrélée en stéréo) : une montée suit chaque note puis s'arrête. Length (ou division synchronisée), Pre-delay,
   Tone, Fade, Mix. Pas de montée *avant* la note (il faudrait le futur : c'est le rôle du Sample Reverse).
-- Ordre : voix (Sample Reverse) → Tempo Reverse → Delay → Reverse Reverb → Reverb → volume. Les deux effets inversés
-  sont éteints par défaut (Mix 50 % quand on les allume) ; Delay et Reverb restent allumés en léger.
+- Ordre : voix (Sample Reverse) → Tempo Reverse → Delay → Reverse Reverb → Reverb → volume → limiteur. Les deux
+  effets inversés sont éteints par défaut (Mix 50 % quand on les allume) ; Delay et Reverb restent allumés aux
+  réglages par défaut du propriétaire.
 - **Interface** : rack horizontal de modules (power, nom, contrôles essentiels, visuel). Delay et Reverb s'ouvrent en
   grand éditeur au centre (clic sur le nom ou le chevron, Échap pour fermer) ; Reverse et Reverse Reverb ouvrent la page
   Reverse sur leur section. Le rack défile horizontalement (chevrons, points, molette) quand les modules de la phase 6
@@ -132,16 +171,19 @@ Source/
   PluginProcessor      MIDI, rendu par segments, passage d'instrument sans verrou, presets, état v2, licence
   PluginEditor         interface 1440×810 vectorielle mise à l'échelle (60–150 %), barre de preset, menu Save
   Engine/SampleMapping NoteNames (noms de fichiers), KeyMap (plages de touches / vélocités / round robin)
-  Engine/SampleEngine  Instrument (audio en RAM, 16 bits conservés), InstrumentLoader, SampleAnalysis (début, niveau, YIN)
+  Engine/SampleEngine  Instrument (audio en RAM, 16 bits conservés), InstrumentLoader (égalisation, marge), SampleAnalysis (début, niveau, YIN)
   Engine/VoiceManager  Envelope (ADSR lin/exp), Voice (Hermite 4 points, têtes Reverse / Ping-Pong), VoiceManager (polyphonie, vol de voix, pédale)
   Engine/ReverseEngine ReverseTypes (modes, divisions), SampleReverse (segment lu, calcul partagé par le moteur et la page)
-  Engine/Effects       EffectsChain (ordre, veille, latence), TempoReverseEngine, Delay, ReverseReverbEngine, Reverb
+  Engine/Effects       EffectsChain (ordre, veille, latence), TempoReverseEngine, Delay, ReverseReverbEngine, Reverb,
+                       OutputLimiter (limiteur à anticipation 1,5 ms, bit-exact sous le plafond, en toute fin de chaîne)
   Library/             LibraryScanner, WavMetadata, LibraryIndex (cache JSON), DisplayNames, LibraryService (thread partagé),
                        PresetManager (presets, favoris, récents, tags)
   Engine/Streaming     DiskStreamer (lecture disque des longs samples, rendu hors ligne exact)
   Parameters/          paramètres automatisables à identifiants stables
   UI/                  thème Swell Keys (LookAndFeel), navigateur de presets, rack d'effets (UI/Rack), page Reverse (UI/Reverse), page Library & Settings, fenêtres
                        asynchrones (aucune boucle modale), clavier, vu-mètre, Illustrations (images par nom + cache)
+                       police Geist intégrée (Regular / SemiBold, comme les autres plug-ins Swell, identique sur
+                       macOS et Windows ; SIL Open Font License 1.1, texte dans Resources/Fonts/OFL.txt)
   Licence/             module de licence commun Swell (Ed25519)
 ```
 

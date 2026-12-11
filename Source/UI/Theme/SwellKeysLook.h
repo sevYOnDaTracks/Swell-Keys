@@ -21,10 +21,14 @@ inline const juce::Colour tempoAccent  { 0xffc98f6b };   // copper
 inline const juce::Colour reverbAccent { 0xffb9c2c9 };   // platinum
 }
 
+// Text fonts: the embedded Geist typeface (Regular / SemiBold), identical on macOS and Windows.
 juce::Font uiFont (float height, bool bold = false);
-juce::Font displayFont (float height);   // headings: lighter, letter-spaced by the caller
+juce::Font displayFont (float height, bool semibold = false);   // headings and the wordmark
 
 void drawSpacedText (juce::Graphics&, const juce::String&, juce::Rectangle<float>, juce::Font, float kerning, juce::Justification);
+// Tracking only on all-caps labels (SYNC, 1/4, REVERSE): 'kerning' for those, 0 for sentence or mixed case ("Loop",
+// "Ping-Pong", "1 Bar"), which looks cheap when spaced out. For labels whose text is not known at the call site.
+inline float capsTracking (const juce::String& text, float kerning) { return text == text.toUpperCase() ? kerning : 0.0f; }
 // Five-pointed favourite star centred in 'area' (outline, or filled when 'filled').
 void drawStar (juce::Graphics&, juce::Rectangle<float> area, bool filled, juce::Colour);
 

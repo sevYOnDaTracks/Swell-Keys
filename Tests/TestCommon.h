@@ -28,6 +28,7 @@ void runLibraryTests (const juce::File& libraryRoot, bool quick);    // Tests/Li
 void runStreamingTests (const juce::File& libraryRoot, bool quick);  // Tests/StreamingTests.cpp
 void runFxTests (const juce::File& libraryRoot, bool quick);        // Tests/FxTests.cpp (reverb, delay)
 void runIllustrationTests (const juce::File& libraryRoot, bool quick);   // Tests/IllustrationTests.cpp (artwork, banner)
+void runLevelTests (const juce::File& libraryRoot, bool quick);      // Tests/LevelTests.cpp (headroom, loudness matching, limiter)
 // Phase 5, Reverse (Documentation/PHASE5_DESIGN.md §8).
 void runReverseTests (const juce::File& libraryRoot, bool quick);         // Tests/ReverseTests.cpp (integration, scaffold)
 void runReverseSampleTests (const juce::File& libraryRoot, bool quick);   // Tests/ReverseSampleTests.cpp (package A)

@@ -1,23 +1,46 @@
 #include "SwellKeysLook.h"
+#include "BinaryData.h"
 
 namespace swellkeys::ui
 {
-juce::Font uiFont (float height, bool bold)
+namespace
 {
-   #if JUCE_MAC
-    return juce::Font (juce::FontOptions ("Avenir Next", height, bold ? juce::Font::bold : juce::Font::plain));
-   #else
-    return juce::Font (juce::FontOptions (height, bold ? juce::Font::bold : juce::Font::plain));
-   #endif
+// Geist (SIL Open Font License 1.1, see Resources/Fonts/OFL.txt), embedded so every platform draws the same
+// letters as the other Swell Audio plug-ins. Loaded once, released by JUCE at shutdown.
+class EmbeddedFonts : public juce::DeletedAtShutdown
+{
+public:
+    EmbeddedFonts()
+        : regular (juce::Typeface::createSystemTypefaceFor (BinaryData::geist_regular_ttf, (size_t) BinaryData::geist_regular_ttfSize)),
+          semibold (juce::Typeface::createSystemTypefaceFor (BinaryData::geist_semibold_ttf, (size_t) BinaryData::geist_semibold_ttfSize)) {}
+    ~EmbeddedFonts() override { clearSingletonInstance(); }
+
+    const juce::Typeface::Ptr regular, semibold;
+    JUCE_DECLARE_SINGLETON_INLINE (EmbeddedFonts, false)
+};
+
+// Geist is drawn a little larger than Avenir Next at the same JUCE height (taller x-height): scaled so the
+// sizes chosen across the interface keep their cap height and still fit their boxes.
+constexpr float geistScale = 0.94f;
+
+juce::Font geist (const juce::Typeface::Ptr& face, float height)
+{
+    if (face == nullptr)   // never expected: the fonts are compiled in
+        return juce::Font (juce::FontOptions (height * geistScale));
+    return juce::Font (juce::FontOptions (face).withHeight (height * geistScale));
+}
 }
 
-juce::Font displayFont (float height)
+juce::Font uiFont (float height, bool bold)
 {
-   #if JUCE_MAC
-    return juce::Font (juce::FontOptions ("Avenir Next", height, juce::Font::plain)).withTypefaceStyle ("Medium");
-   #else
-    return juce::Font (juce::FontOptions (height));
-   #endif
+    auto* fonts = EmbeddedFonts::getInstance();
+    return geist (bold ? fonts->semibold : fonts->regular, height);
+}
+
+juce::Font displayFont (float height, bool semibold)
+{
+    auto* fonts = EmbeddedFonts::getInstance();
+    return geist (semibold ? fonts->semibold : fonts->regular, height);
 }
 
 void drawSpacedText (juce::Graphics& g, const juce::String& t, juce::Rectangle<float> r, juce::Font f, float kerning, juce::Justification j)
@@ -145,7 +168,10 @@ void SwellKeysLook::drawButtonText (juce::Graphics& g, juce::TextButton& b, bool
 {
     using namespace colours;
     g.setColour (! b.isEnabled() ? textDim.withAlpha (0.6f) : b.getToggleState() ? glow : (over ? text : text.withAlpha (0.85f)));
-    drawSpacedText (g, b.getButtonText(), b.getLocalBounds().toFloat(), getTextButtonFont (b, b.getHeight()), 0.08f, juce::Justification::centred);
+    // Tracking only on all-caps labels (SYNC, HQ, LIN, EXP); spaced sentence case ("Rescan Library") looks cheap.
+    const auto label = b.getButtonText();
+    const float tracking = capsTracking (label, 0.08f);
+    drawSpacedText (g, label, b.getLocalBounds().toFloat(), getTextButtonFont (b, b.getHeight()), tracking, juce::Justification::centred);
 }
 
 void SwellKeysLook::drawComboBox (juce::Graphics& g, int w, int h, bool, int, int, int, int, juce::ComboBox& box)

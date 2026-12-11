@@ -10,6 +10,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "PluginProcessor.h"
 #include "Engine/Effects/EffectsChain.h"
+#include "Engine/Effects/OutputLimiter.h"
 #include "Engine/Effects/TempoReverseEngine.h"
 #include "Engine/ReverseEngine/ReverseTypes.h"
 #include "Utilities/AppPaths.h"
@@ -1205,7 +1206,8 @@ void testProcessor (const juce::File& libraryRoot, bool quick)
         setParam (p, params::id::dlyOn, 0.0f);
         setParam (p, params::id::release, 0.05f);
         renderProc (p, &head, {}, 1024, 512);
-        check (p.getLatencySamples() == 0 && ! p.isTempoReverseRunning(), "defaults: Tempo Reverse off, asleep, latency 0");
+        check (p.getGridAlignLatencySamples() == 0 && p.getLatencySamples() == p.getOutputLimiterLatencySamples() && ! p.isTempoReverseRunning(),
+               "defaults: Tempo Reverse off, asleep, no Grid Align latency (only the output limiter's look-ahead is reported)");
         const double baseTail = p.getTailLengthSeconds();
 
         // Latency (Grid Align) as the processor reports it.
@@ -1213,25 +1215,61 @@ void testProcessor (const juce::File& libraryRoot, bool quick)
         setParam (p, params::id::rfxAlign, 1.0f);
         renderProc (p, &head, {}, 512, 512);
         p.updateReverseServices();
-        const int l120 = p.getLatencySamples();
+        const int l120 = p.getGridAlignLatencySamples();
         head.bpm = 97.0;
         renderProc (p, &head, {}, 512, 512);
         p.updateReverseServices();
-        const int l97 = p.getLatencySamples();
+        const int l97 = p.getGridAlignLatencySamples();
         setParam (p, params::id::rfxDivision, (float) kDiv4Bars);
         p.updateReverseServices();
-        const int l4bars = p.getLatencySamples();
+        const int l4bars = p.getGridAlignLatencySamples();
         setParam (p, params::id::rfxDivision, (float) kDiv4);
         setParam (p, params::id::rfxAlign, 0.0f);
         p.updateReverseServices();
-        const int lNoAlign = p.getLatencySamples();
+        const int lNoAlign = p.getGridAlignLatencySamples();
         setParam (p, params::id::rfxAlign, 1.0f);
         setParam (p, params::id::rfxOn, 0.0f);
         p.updateReverseServices();
-        const int lOff = p.getLatencySamples();
-        check (l120 == 24000 && l97 == 29691 && l4bars == 0 && lNoAlign == 0 && lOff == 0 && p.getReportedLatencySamples() == 0,
+        const int lOff = p.getGridAlignLatencySamples();
+        check (l120 == 24000 && l97 == 29691 && l4bars == 0 && lNoAlign == 0 && lOff == 0 && p.getGridAlignLatencySamples() == 0,
                "reported latency: 1/4 + Grid Align = 24000 at 120 BPM, 29691 at 97; 0 for 4 bars (8 s > 4 s), Align off or Tempo Reverse off",
                juce::String (l120) + " / " + juce::String (l97) + " / " + juce::String (l4bars) + " / " + juce::String (lNoAlign) + " / " + juce::String (lOff));
+        // The host is told the sum of both latencies: the output limiter's look-ahead (always) + the Grid Align segment.
+        // Neither part overwrites the other: switching Grid Align on / off, a new sample rate (prepareToPlay) and the
+        // 10 Hz timer all keep the limiter's part, and the limiter's prepareToPlay keeps the Grid Align part.
+        {
+            setParam (p, params::id::rfxDivision, (float) kDiv4);
+            setParam (p, params::id::rfxAlign, 1.0f);
+            setParam (p, params::id::rfxOn, 1.0f);
+            head.bpm = 120.0;
+            renderProc (p, &head, {}, 512, 512);
+            p.updateReverseServices();
+            const int lim48 = p.getOutputLimiterLatencySamples();
+            const int sum48 = p.getLatencySamples(), align48 = p.getGridAlignLatencySamples();
+            p.updateReverseServices();   // a timer tick with nothing changed: still the sum
+            const int sumTick = p.getLatencySamples();
+            p.prepareToPlay (96000, 512);   // new rate: the limiter's look-ahead and the Grid Align segment both follow
+            const int lim96 = p.getOutputLimiterLatencySamples(), sum96 = p.getLatencySamples(), align96 = p.getGridAlignLatencySamples();
+            p.prepareToPlay (48000, 512);
+            renderProc (p, &head, {}, 512, 512);
+            setParam (p, params::id::rfxAlign, 0.0f);
+            p.updateReverseServices();
+            const int sumNoAlign = p.getLatencySamples();
+            setParam (p, params::id::rfxAlign, 1.0f);
+            p.updateReverseServices();
+            const int sumBack = p.getLatencySamples();
+            setParam (p, params::id::rfxOn, 0.0f);
+            p.updateReverseServices();
+            const int sumOff = p.getLatencySamples();
+            check (lim48 == fx::OutputLimiter::latencyFor (48000.0) && lim48 == 72 && align48 == 24000 && sum48 == 72 + 24000 && sumTick == sum48
+                       && lim96 == fx::OutputLimiter::latencyFor (96000.0) && align96 == 48000 && sum96 == lim96 + 48000
+                       && sumNoAlign == 72 && sumBack == 72 + 24000 && sumOff == 72 && p.getReportedLatencySamples() == p.getLatencySamples(),
+                   "reported latency = output limiter look-ahead + Grid Align segment (neither overwrites the other: Align on / off, "
+                   "timer ticks, prepareToPlay at a new rate)",
+                   juce::String (sum48) + " = " + juce::String (lim48) + " + " + juce::String (align48) + " at 48 kHz, " + juce::String (sum96) + " = "
+                       + juce::String (lim96) + " + " + juce::String (align96) + " at 96 kHz; Align off " + juce::String (sumNoAlign) + ", back "
+                       + juce::String (sumBack) + ", Tempo Reverse off " + juce::String (sumOff));
+        }
         // Regressions: the Grid Align latency is reported at the project's tempo before the first block (saved with the
         // state), and it does not follow every small tempo move while the transport plays (hysteresis + debounce) or
         // during an offline render (latched).
@@ -1248,7 +1286,7 @@ void testProcessor (const juce::File& libraryRoot, bool quick)
             head.bpm = 90.0;
             renderProc (p, &head, {}, 512, 512);
             p.updateReverseServices();
-            const int l90 = p.getLatencySamples();
+            const int l90 = p.getGridAlignLatencySamples();
             juce::MemoryBlock state;
             p.getStateInformation (state);
             int restored = -1, fallback = -1, firstBlock = -1;
@@ -1257,7 +1295,7 @@ void testProcessor (const juce::File& libraryRoot, bool quick)
                 q.setPlayConfigDetails (0, 2, 48000, 512);
                 q.setStateInformation (state.getData(), (int) state.getSize());
                 q.prepareToPlay (48000, 512);
-                restored = q.getLatencySamples();
+                restored = q.getGridAlignLatencySamples();
             }
             {
                 // A state saved before the tempo was stored: 120 BPM until the first block, then the real tempo at once
@@ -1270,14 +1308,14 @@ void testProcessor (const juce::File& libraryRoot, bool quick)
                 q.setPlayConfigDetails (0, 2, 48000, 512);
                 q.setStateInformation (old.getData(), (int) old.getSize());
                 q.prepareToPlay (48000, 512);
-                fallback = q.getLatencySamples();
+                fallback = q.getGridAlignLatencySamples();
                 SongPlayHead h2;
                 h2.bpm = 90.0;
                 h2.playing = true;
                 q.setPlayHead (&h2);
                 renderProc (q, &h2, {}, 512, 512);
                 q.updateReverseServices();
-                firstBlock = q.getLatencySamples();
+                firstBlock = q.getGridAlignLatencySamples();
                 q.setPlayHead (nullptr);
             }
             check (l90 == 32000 && restored == 32000 && fallback == 24000 && firstBlock == 32000,
@@ -1297,13 +1335,13 @@ void testProcessor (const juce::File& libraryRoot, bool quick)
                 renderProc (p, &head, {}, 512, 512, ppq);
                 ppq += 512.0 * *head.bpm / (60.0 * 48000.0);
                 p.updateReverseServices();
-                if (tick < 9) smallHeld = smallHeld && p.getLatencySamples() == 32000;   // under 1 %: unchanged
+                if (tick < 9) smallHeld = smallHeld && p.getGridAlignLatencySamples() == 32000;   // under 1 %: unchanged
             }
-            const int afterRamp = p.getLatencySamples(), rampChanges = counter.changes;
+            const int afterRamp = p.getGridAlignLatencySamples(), rampChanges = counter.changes;
             const int exactEnd = (int) std::llround (60.0 / 94.5 * 48000.0);
             // The tempo then holds still: the exact value comes back once (after 1 s).
             for (int tick = 0; tick < 15; ++tick) { renderProc (p, &head, {}, 512, 512, ppq); p.updateReverseServices(); }
-            const bool converged = p.getLatencySamples() == exactEnd && counter.changes <= rampChanges + 1;
+            const bool converged = p.getGridAlignLatencySamples() == exactEnd && counter.changes <= rampChanges + 1;
             // A floating tempo (+-0.3 % every tick) while playing: never applied.
             for (int tick = 0; tick < 30; ++tick)
             {
@@ -1311,18 +1349,18 @@ void testProcessor (const juce::File& libraryRoot, bool quick)
                 renderProc (p, &head, {}, 512, 512, ppq);
                 p.updateReverseServices();
             }
-            const bool jitterIgnored = p.getLatencySamples() == exactEnd;
+            const bool jitterIgnored = p.getGridAlignLatencySamples() == exactEnd;
             // Offline render: latched, even for a large move.
             p.setNonRealtime (true);
             head.bpm = 120.0;
             for (int tick = 0; tick < 20; ++tick) { renderProc (p, &head, {}, 512, 512, ppq); p.updateReverseServices(); }
-            const bool offlineLatched = p.getLatencySamples() == exactEnd;
+            const bool offlineLatched = p.getGridAlignLatencySamples() == exactEnd;
             p.setNonRealtime (false);
             // Stopped: exact at once.
             head.playing = false;
             renderProc (p, &head, {}, 512, 512);
             p.updateReverseServices();
-            const int stopped = p.getLatencySamples();
+            const int stopped = p.getGridAlignLatencySamples();
             p.removeListener (&counter);
             check (smallHeld && rampChanges >= 1 && rampChanges <= 6 && std::abs (afterRamp - exactEnd) <= exactEnd * 3 / 200 && converged && jitterIgnored
                        && offlineLatched && stopped == 24000,

@@ -15,7 +15,7 @@ juce::String sizeText (juce::int64 bytes) { return juce::File::descriptionOfSize
 void sectionTitle (juce::Graphics& g, const juce::String& t, juce::Rectangle<int> r)
 {
     g.setColour (colours::champagne);
-    drawSpacedText (g, t.toUpperCase(), r.toFloat(), uiFont (12.5f, true), 0.3f, juce::Justification::centredLeft);
+    drawSpacedText (g, t.toUpperCase(), r.toFloat(), uiFont (12.5f, true), 0.2f, juce::Justification::centredLeft);
 }
 }
 
@@ -355,7 +355,7 @@ void LibraryPage::paint (juce::Graphics& g)
     g.drawRoundedRectangle (bounds.reduced (0.5f), 12.0f, 1.0f);
 
     g.setColour (colours::text);
-    drawSpacedText (g, "Library & Settings", titleArea.toFloat(), displayFont (24.0f), 0.08f, juce::Justification::centredLeft);
+    drawSpacedText (g, "Library & Settings", titleArea.toFloat(), displayFont (24.0f), 0.01f, juce::Justification::centredLeft);
 
     sectionTitle (g, "Libraries", librariesHeader);
     if (errorText.isNotEmpty())

@@ -221,7 +221,7 @@ void TempoReverseModule::paintBody (juce::Graphics& g, juce::Rectangle<int>)
 {
     const float a = getBodyAlpha();
     g.setColour (colours::text.withAlpha (0.9f * a));
-    drawSpacedText (g, readout, readoutArea.toFloat(), uiFont (12.0f, true), 0.02f, juce::Justification::centredLeft);
+    drawSpacedText (g, readout, readoutArea.toFloat(), uiFont (12.0f, true), 0.0f, juce::Justification::centredLeft);
     // Live position in the current segment (only while the effect runs).
     const auto bar = phaseArea.toFloat();
     g.setColour (colours::border.withAlpha (0.9f * a));
@@ -284,7 +284,7 @@ void DelayModule::paintBody (juce::Graphics& g, juce::Rectangle<int>)
     visuals::drawEchoes (g, v.withTrimmedTop (16.0f), shownMs, shownFeedback, a);
     const bool synced = paramOn (proc.apvts, params::id::dlySync);
     g.setColour ((synced ? colours::glow : colours::text).withAlpha (a));
-    drawSpacedText (g, readout, v.reduced (8.0f, 4.0f).withHeight (16.0f), uiFont (12.0f, true), 0.02f, juce::Justification::centredRight);
+    drawSpacedText (g, readout, v.reduced (8.0f, 4.0f).withHeight (16.0f), uiFont (12.0f, true), 0.0f, juce::Justification::centredRight);
 }
 
 void DelayModule::refreshBody()

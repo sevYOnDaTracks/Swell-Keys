@@ -192,7 +192,7 @@ void EffectsPanel::paint (juce::Graphics& g)
     const auto header = getLocalBounds().removeFromTop (kHeaderHeight).reduced (20, 0).toFloat();
     const float tx = header.getX() + 32.0f + 14.0f;
     g.setColour (on ? colours::text : colours::textDim);
-    drawSpacedText (g, delay ? "DELAY" : "REVERB", { tx, header.getY() + 12.0f, 260.0f, 22.0f }, uiFont (17.0f, true), 0.3f, juce::Justification::centredLeft);
+    drawSpacedText (g, delay ? "DELAY" : "REVERB", { tx, header.getY() + 12.0f, 260.0f, 22.0f }, uiFont (17.0f, true), 0.12f, juce::Justification::centredLeft);
     g.setColour (on ? colours::champagne : colours::textDim.withAlpha (0.8f));
     drawSpacedText (g, on ? juce::String ("ALL PARAMETERS") : juce::String ("OFF  -  ALL PARAMETERS"), { tx, header.getY() + 34.0f, 260.0f, 16.0f },
                     uiFont (12.0f, true), 0.2f, juce::Justification::centredLeft);
@@ -208,7 +208,7 @@ void EffectsPanel::paint (juce::Graphics& g)
         g.setFont (uiFont (20.0f, true));
         g.drawText (readoutMain, readoutArea.withHeight (26), juce::Justification::centredLeft, true);
         g.setColour (colours::textDim.withAlpha (a));
-        drawSpacedText (g, readoutSub, readoutArea.withTrimmedTop (26).toFloat(), uiFont (12.0f, true), 0.15f, juce::Justification::centredLeft);
+        drawSpacedText (g, readoutSub, readoutArea.withTrimmedTop (26).toFloat(), uiFont (12.0f, true), capsTracking (readoutSub, 0.15f), juce::Justification::centredLeft);
     }
     else
         visuals::drawRings (g, v.reduced (10.0f), shownA, shownB, a);

@@ -688,12 +688,15 @@ static void testProcessor (const juce::File& root, bool quick)
 
     p.releaseResources(); p.setPlayConfigDetails (0, 2, 48000, 256); p.prepareToPlay (48000, 256);
     {
-        // Latency of the attack: first audible output right after the note-on (leading silence skipped).
+        // Latency of the attack: first audible output right after the note-on (leading silence skipped), measured as
+        // a host plays it: minus the latency the plug-in reports (the output limiter's 1.5 ms look-ahead), which the
+        // host compensates.
         auto out = renderProcessor (p, { { 1000, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 120) } }, 24000, 256);
         const float pk = peakOf (out);
         size_t first = 0; while (first < out.size() && std::abs (out[first]) < pk * 0.0316f) ++first;   // -30 dB of the peak
-        const double ms = ((double) first - 1000.0) / 48.0;
-        check (ms >= 0.0 && ms < 4.0, "attack starts within 4 ms of the note-on (leading silence skipped)", juce::String (ms, 2) + " ms to -30 dB of peak");
+        const double ms = ((double) first - 1000.0 - p.getLatencySamples()) / 48.0;
+        check (ms >= 0.0 && ms < 4.0, "attack starts within 4 ms of the note-on (leading silence skipped, reported latency compensated)",
+               juce::String (ms, 2) + " ms to -30 dB of peak, + " + juce::String (p.getLatencySamples() / 48.0, 2) + " ms of reported latency");
         renderProcessor (p, { { 0, juce::MidiMessage::allSoundOff (1) } }, 4800, 256);
     }
     {
@@ -1214,8 +1217,9 @@ static void testReleaseTriggerTail()
         setReal (p, params::id::revOn, 0.0f);
         setReal (p, params::id::dlyOn, 0.0f);
         const double release = realValue (p, params::id::release);
-        check (loadInto (p, "Keys/Plain", 48000, 256) && std::abs (p.getTailLengthSeconds() - (release + 0.05)) < 1e-6,
-               "no release samples: Release + 50 ms", juce::String (p.getTailLengthSeconds(), 3));
+        const double lookAhead = swellkeys::fx::OutputLimiter::kMaxLatencyMs * 0.001;   // the output limiter delays the tail too
+        check (loadInto (p, "Keys/Plain", 48000, 256) && std::abs (p.getTailLengthSeconds() - (release + 0.05 + lookAhead)) < 1e-6,
+               "no release samples: Release + 50 ms + the limiter's 1.5 ms look-ahead", juce::String (p.getTailLengthSeconds(), 4));
         const bool loaded = loadInto (p, "Keys/Damper", 48000, 256);
         const auto inst = p.getLoadedInstrument();
         const double longest = inst != nullptr ? inst->longestReleaseTriggerSeconds() : 0.0;
@@ -1279,13 +1283,13 @@ static void testPresetsInProcessor()
         PresetData d;
         d.name = "Bright Sine";
         d.instrumentId = idB;
-        d.parameters = { { params::id::attack, 1.5f }, { params::id::transpose, 5.0f }, { params::id::envCurve, 0.0f } };
+        d.parameters = { { params::id::attack, 1.5f }, { params::id::transpose, 5.0f }, { params::id::envCurve, 1.0f } };
         const auto brightKey = pm.saveNew (d);
         setReal (p, params::id::release, 3.0f);
         setReal (p, params::id::velocitySens, 40.0f);
         check (brightKey.isNotEmpty() && p.loadPreset (brightKey), "loadPreset (user preset)", p.getPresetError());
         check (std::abs (realValue (p, params::id::attack) - 1.5f) < 1e-3f && realValue (p, params::id::transpose) == 5.0f
-               && realValue (p, params::id::envCurve) == 0.0f, "preset values applied (attack 1.5 s, transpose +5, linear curve)");
+               && realValue (p, params::id::envCurve) == 1.0f, "preset values applied (attack 1.5 s, transpose +5, exponential curve)");
         check (std::abs (realValue (p, params::id::release) - 0.45f) < 1e-3f && std::abs (realValue (p, params::id::velocitySens) - 85.0f) < 1e-3f,
                "parameters absent from the preset go back to their defaults", juce::String (realValue (p, params::id::release)));
         check (p.getSelectedInstrumentId() == idB && p.getCurrentPresetKey() == brightKey && p.getCurrentPresetName() == "Bright Sine",
@@ -1364,10 +1368,15 @@ static void testPresetsInProcessor()
             auto v1Default = p.apvts.copyState();
             v1Default.setProperty ("stateFormatVersion", 1, nullptr);
             v1Default.setProperty ("instrumentId", idC, nullptr);
+            // Saved by 0.1 / 0.2 at their defaults: the curve was Exponential then (params::legacyDefaults).
+            v1Default.getChildWithProperty ("id", juce::String (params::id::envCurve)).setProperty ("value", 1.0f, nullptr);
             const auto mb2 = stateWith (v1Default);
             SwellKeysProcessor q2;
             q2.setStateInformation (mb2.getData(), (int) mb2.getSize());
-            check (! q2.isPresetModified(), "v1 state with default parameters: not modified");
+            check (! q2.isPresetModified() && realValue (q2, params::id::envCurve) == 1.0f,
+                   "v1 state with default parameters: not modified, keeps its Exponential curve");
+            q2.resetPreset();
+            check (! q2.isPresetModified() && realValue (q2, params::id::envCurve) == 1.0f, "v1 state: Reset Preset keeps the Exponential curve of that time");
             auto v1Unknown = v1Default;
             v1Unknown.setProperty ("instrumentId", "Nowhere/Gone", nullptr);
             const auto mb3 = stateWith (v1Unknown);
@@ -1503,8 +1512,16 @@ static void takeScreenshots (const juce::File& root, const juce::File& outDir)
     se->setSize (SwellKeysEditor::designWidth, SwellKeysEditor::designHeight);
     se->refreshNow();
     pumpMessages (300);
-    snapshot (*ed, outDir.getChildFile ("main-library.png"));   // preset as loaded: light reverb + delay on (the default)
-    snapshot (*ed, outDir.getChildFile ("fx-main-on.png"));     // effects on: delay synced (division + ms), reverb Hall
+    snapshot (*ed, outDir.getChildFile ("main-library.png"));   // preset as loaded: the owner's default reverb + delay + envelope
+    {
+        // Header wordmark at 2x (logo, divider, "Swell Keys" and its tagline) to judge the typography up close.
+        auto img = ed->createComponentSnapshot ({ 0, 0, 560, 76 }, true, 2.0f);
+        auto file = outDir.getChildFile ("header-wordmark@2x.png");
+        file.deleteFile();
+        juce::FileOutputStream os (file);
+        check (os.openedOk() && juce::PNGImageFormat().writeImageToStream (img, os), "screenshot " + file.getFullPathName());
+    }
+    snapshot (*ed, outDir.getChildFile ("fx-main-on.png"));     // effects on: delay synced 1/4 (division + ms), reverb Ambient
 
     // Effects area, both effects switched off.
     setReal (p, params::id::dlyOn, 0.0f);
@@ -1649,6 +1666,8 @@ int main (int argc, char* argv[])
     args.removeString ("--fx-only");
     const bool reverseOnly = args.contains ("--reverse-only");   // only the phase 5 Reverse tests
     args.removeString ("--reverse-only");
+    const bool levelOnly = args.contains ("--level-only");   // only the output level tests (Tests/LevelTests.cpp)
+    args.removeString ("--level-only");
     juce::String reportPath;
     for (int i = 0; i < args.size(); ++i) if (args[i] == "--report") { reportPath = args[i + 1]; args.removeRange (i, 2); break; }
     juce::String screenshotPath;
@@ -1699,6 +1718,18 @@ int main (int argc, char* argv[])
         return failed == 0 ? 0 : 1;
     }
 
+    if (levelOnly)
+    {
+        juce::File root (args.isEmpty() ? juce::SystemStats::getEnvironmentVariable ("SWELL_KEYS_LIBRARY", {}) : args[0]);
+        runLevelTests (root.isDirectory() ? root : juce::File(), quick);
+        support.deleteRecursively();
+        userPresets.deleteRecursively();
+        testTempFolder().deleteRecursively();
+        std::cout << "\n" << passed << " passed, " << failed << " failed\n";
+        for (auto& f : failures) std::cout << "  FAILED: " << f << "\n";
+        return failed == 0 ? 0 : 1;
+    }
+
     if (fxOnly)
     {
         juce::File root (args.isEmpty() ? juce::SystemStats::getEnvironmentVariable ("SWELL_KEYS_LIBRARY", {}) : args[0]);
@@ -1725,7 +1756,8 @@ int main (int argc, char* argv[])
         runStreamingTests (libraryOrNone, quick);
         runFxTests (libraryOrNone, quick);
         runIllustrationTests (libraryOrNone, quick);
-        // Phase 5, Reverse (after the output level tests once those are merged).
+        runLevelTests (libraryOrNone, quick);
+        // Phase 5, Reverse (after the output level tests).
         runReverseTests (libraryOrNone, quick);
         runReverseSampleTests (libraryOrNone, quick);
         runReverseFxTests (libraryOrNone, quick);

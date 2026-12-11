@@ -1,12 +1,13 @@
 // Swell Keys - phase 5 (Reverse) integration tests, owned by the scaffold. Documentation/PHASE5_DESIGN.md §8, R1-R6:
 // the reverse parameters (ids, version hint, defaults), old projects and presets coming back with every reverse feature
 // off, the effect chain order and its bit-exact bypass, latency and tail unchanged by default, and the request of a
-// reverse-resident version of a streamed instrument. The light Delay / Reverb defaults must stay what they are.
+// reverse-resident version of a streamed instrument. The owner's Delay / Reverb defaults must stay what they are.
 // Synthetic WAV files are written to a temporary folder; the real library is never written.
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "PluginProcessor.h"
 #include "Engine/Effects/EffectsChain.h"
+#include "Engine/Effects/OutputLimiter.h"
 #include "Engine/ReverseEngine/ReverseTypes.h"
 #include "Library/LibraryIndexer/LibraryIndex.h"
 #include "Utilities/AppPaths.h"
@@ -182,7 +183,7 @@ float maxStep (const std::vector<float>& v)
 }
 
 //==============================================================================
-// R1: ids, version hint, names, ranges, defaults; the light Delay / Reverb defaults unchanged.
+// R1: ids, version hint, names, ranges, defaults; the owner's Delay / Reverb / envelope defaults unchanged.
 void testParameters (SwellKeysProcessor& p)
 {
     section ("Reverse R1: parameters");
@@ -272,22 +273,27 @@ void testParameters (SwellKeysProcessor& p)
                && ! fx.tempoReverse.align && rs.mode == reverse::Mode::forward && std::abs (rs.mix - 1.0f) < 1e-6f && ! rs.isFull(),
            "processor settings at the defaults: Tempo Reverse and Reverse Reverb off (mix 50 %), Sample Reverse Forward");
 
-    // The owner's light Delay / Reverb defaults are untouched.
-    struct Light { const char* id; float value; };
-    const Light light[] = { { params::id::revOn, 1 }, { params::id::revAlgo, 1 }, { params::id::revMix, 16 }, { params::id::revLength, 1.8f },
-                            { params::id::revTone, 60 }, { params::id::revPredelay, 15 }, { params::id::revSize, 55 }, { params::id::revDamping, 50 },
-                            { params::id::revWidth, 100 }, { params::id::revHQ, 1 }, { params::id::dlyOn, 1 }, { params::id::dlySync, 1 },
-                            { params::id::dlyTimeMs, 375 }, { params::id::dlyFeedback, 20 }, { params::id::dlyMix, 9 }, { params::id::dlyLowCut, 250 },
-                            { params::id::dlyHighCut, 4500 }, { params::id::dlyMode, 2 }, { params::id::dlyWidth, 80 } };
+    // The owner's Delay / Reverb / envelope defaults (main, 63d335b) are untouched by the reverse parameters.
+    struct Owner { const char* id; float value; int hint; };
+    const int fxHint = params::kVersionHintEffects, v1 = params::kVersionHintOriginal;
+    const Owner owner[] = { { params::id::revOn, 1, fxHint }, { params::id::revAlgo, 4, fxHint }, { params::id::revMix, 25, fxHint },
+                            { params::id::revLength, 3.27f, fxHint }, { params::id::revTone, 60, fxHint }, { params::id::revPredelay, 15, fxHint },
+                            { params::id::revSize, 70, fxHint }, { params::id::revDamping, 50, fxHint }, { params::id::revWidth, 100, fxHint },
+                            { params::id::revHQ, 1, fxHint }, { params::id::dlyOn, 1, fxHint }, { params::id::dlySync, 1, fxHint },
+                            { params::id::dlyTimeMs, 375, fxHint }, { params::id::dlyFeedback, 20, fxHint }, { params::id::dlyMix, 10, fxHint },
+                            { params::id::dlyLowCut, 250, fxHint }, { params::id::dlyHighCut, 4500, fxHint }, { params::id::dlyMode, 2, fxHint },
+                            { params::id::dlyWidth, 80, fxHint }, { params::id::attack, 0, v1 }, { params::id::decay, 2, v1 },
+                            { params::id::sustain, 100, v1 }, { params::id::release, 0.45f, v1 }, { params::id::envCurve, 0, v1 } };
     juce::StringArray changed;
-    for (auto& l : light)
+    for (auto& o : owner)
     {
-        auto* prm = ranged (p, l.id);
-        if (prm == nullptr || std::abs (prm->convertFrom0to1 (prm->getDefaultValue()) - l.value) > 1e-3f || prm->getVersionHint() != params::kVersionHintEffects)
-            changed.add (l.id);
+        auto* prm = ranged (p, o.id);
+        if (prm == nullptr || std::abs (prm->convertFrom0to1 (prm->getDefaultValue()) - o.value) > 1e-3f || prm->getVersionHint() != o.hint)
+            changed.add (o.id);
     }
-    check (changed.isEmpty() && p.apvts.getParameter (params::id::dlyDivision)->getCurrentValueAsText() == "1/8D",
-           "light Delay / Reverb defaults unchanged (both on: reverb Hall 16 %, 1.8 s, HQ; delay 1/8D, 9 %, feedback 20 %, Ping-Pong)",
+    check (changed.isEmpty() && p.apvts.getParameter (params::id::dlyDivision)->getCurrentValueAsText() == "1/4",
+           "owner's defaults unchanged (reverb Ambient 25 %, 3.27 s, size 70, HQ; delay on, Ping-Pong, 1/4, 10 %, feedback 20 %; "
+           "envelope Linear, A 0, D 2 s, S 100 %, R 0.45 s)",
            changed.joinIntoString (", "));
 }
 
@@ -321,6 +327,24 @@ void testOldProject (SwellKeysProcessor& source, const juce::String& instrumentI
     p.setStateInformation (olderState.getData(), (int) olderState.getSize());
     check (allReverseAtDefault (p) && param (p, params::id::revOn) < 0.5f && param (p, params::id::dlyOn) < 0.5f,
            "project from before the effects: reverse at defaults, Reverb and Delay restore OFF as before");
+
+    // Merged with main's legacy defaults: a state that also lacks envCurve (what main's params::legacyDefaults guards)
+    // gets the old Exponential curve, not the new Linear default, and the reverse parameters still come back off. The
+    // two rules of setStateInformation do not overwrite each other (legacy defaults first, then every other absent id).
+    {
+        auto xml = juce::AudioProcessor::getXmlFromBinary (olderState.getData(), (int) olderState.getSize());
+        bool removed = false;
+        if (xml != nullptr)
+            for (auto* c = xml->getFirstChildElement(); c != nullptr; c = c->getNextElement())
+                if (c->getStringAttribute ("id") == params::id::envCurve) { xml->removeChildElement (c, true); removed = true; break; }
+        juce::MemoryBlock noCurve;
+        if (xml != nullptr) juce::AudioProcessor::copyXmlToBinary (*xml, noCurve);
+        changeEveryReverseParameter (p);
+        setParam (p, params::id::envCurve, 0.0f);   // this instance: Linear (the new default)
+        p.setStateInformation (noCurve.getData(), (int) noCurve.getSize());
+        check (removed && allReverseAtDefault (p) && param (p, params::id::envCurve) == 1.0f,
+               "state without envCurve nor reverse parameters: Exponential curve (legacy default) and every reverse parameter off");
+    }
 
     // A phase 5 project keeps its reverse values.
     changeEveryReverseParameter (p);
@@ -410,17 +434,20 @@ void testChainBypass()
 }
 
 //==============================================================================
-// R5: latency 0 and the tail of before phase 5 with the defaults.
+// R5: no reverse latency and the tail of before phase 5 with the defaults.
 void testLatencyAndTail (SwellKeysProcessor& p)
 {
     section ("Reverse R5: latency and tail at the defaults");
     p.updateReverseServices();
-    check (p.getLatencySamples() == 0 && p.getReportedLatencySamples() == 0, "latency 0 with the defaults");
+    check (p.getGridAlignLatencySamples() == 0 && p.getLatencySamples() == p.getOutputLimiterLatencySamples() && p.getOutputLimiterLatencySamples() > 0,
+           "no reverse latency with the defaults (only the output limiter's look-ahead is reported)",
+           juce::String (p.getLatencySamples()) + " samples");
     const auto fx = p.currentFxSettings (p.getHostBpm());
     const double expected = (double) param (p, params::id::release) + 0.05   // the synthetic instrument has no release-trigger samples
                           + (fx.delayOn ? fx::EffectsChain::delayTailSeconds (fx.delay) : 0.0)
-                          + (fx.reverbOn ? fx::EffectsChain::reverbTailSeconds (fx.reverb) : 0.0);
-    check (std::abs (p.getTailLengthSeconds() - expected) < 1e-9, "tail = the pre-phase-5 formula (release + echoes + reverb)",
+                          + (fx.reverbOn ? fx::EffectsChain::reverbTailSeconds (fx.reverb) : 0.0)
+                          + fx::OutputLimiter::kMaxLatencyMs * 0.001;   // the output limiter's look-ahead (main, output levels)
+    check (std::abs (p.getTailLengthSeconds() - expected) < 1e-9, "tail = the pre-phase-5 formula (release + echoes + reverb + limiter look-ahead)",
            juce::String (p.getTailLengthSeconds(), 3) + " s");
     // Rendering with the defaults leaves the reverse stages asleep.
     render (p, { { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100) }, { 12000, juce::MidiMessage::noteOff (1, 60) } }, 24000);
@@ -764,14 +791,13 @@ void testEndToEnd (const juce::File& libraryRoot, bool quick)
         { "Ping-Pong + Tempo Reverse + Reverse Reverb", reverse::Mode::pingPong, true, true },
         { "Reverse, Mix 50 % + both reverse effects", reverse::Mode::reverse, true, true, 50.0f },
     };
-    const float limit = juce::Decibels::decibelsToGain (-1.0f);
+    const float limit = juce::Decibels::decibelsToGain (fx::OutputLimiter::kCeilingDb);   // -1 dBFS
 
     for (int i = 0; i < ids.size(); ++i)
     {
         const auto& id = ids[i];
         const bool pacedToo = i == 0;   // paced real time on the first-launch instrument (each paced render lasts 6 s)
         double forwardRms = 0.0, forwardRise = 0.0;
-        float forwardPeak = 0.0f;
         for (auto& c : configs)
         {
             TransportHead headOff;
@@ -783,7 +809,7 @@ void testEndToEnd (const juce::File& libraryRoot, bool quick)
             const auto offline = renderE2E (*p, headOff, ffChord (centre, kChordOn, kChordOff), {}, kE2ETotal, false);
             const float pk = peakOf (offline);
             const double level = rmsOf (offline, kChordOn, kChordOff + 48000);
-            if (c.mode == reverse::Mode::forward && ! c.tempoFx && ! c.reverseReverb) { forwardRms = level; forwardPeak = pk; }
+            if (c.mode == reverse::Mode::forward && ! c.tempoFx && ! c.reverseReverb) forwardRms = level;
             const double relDb = juce::Decibels::gainToDecibels (level / juce::jmax (1e-9, forwardRms));
             juce::String detail = "peak " + dbText (pk) + " dBFS, level " + juce::String (relDb, 1) + " dB vs Forward";
             // Direction, measured: when the loudest 20 ms window after note-on comes. Forward: at the attack. Reversed:
@@ -820,10 +846,12 @@ void testEndToEnd (const juce::File& libraryRoot, bool quick)
             }
             // Level over the held chord + 1 s against Forward is reported; only a gross change (8 dB) fails: Ping-Pong
             // plays the window twice and the reverse effects add their wet signal, so more energy is expected.
-            // The dry chord's own peak may already pass -1 dBFS (instrument level: see the light-effects test); a
-            // reverse configuration must then not add more than 1 dB of peak.
-            const bool peakOk = pk < limit || (forwardPeak >= limit && pk <= forwardPeak * juce::Decibels::decibelsToGain (1.0f));
-            if (forwardPeak >= limit) detail << " (the Forward chord already reaches " << dbText (forwardPeak) << " dBFS: instrument level)";
+            // Peak: the output limiter at the very end of the chain (Engine/Effects/OutputLimiter.h) keeps every sample at
+            // or below its -1 dBFS ceiling, whatever the instrument and the reverse configuration: no exception for loud
+            // instruments (before the merge with main the Classic marimba's dry chord already passed -1 dBFS).
+            const bool peakOk = pk <= limit;
+            const auto limited = p->getLimitedSampleCount();
+            if (limited > 0) detail << ", limiter active on " << juce::String (limited) << " samples (" << juce::String (p->takeLimiterMaxReductionDb(), 1) << " dB at most)";
             check (allFinite (offline) && level > 1.0e-4 && peakOk && relDb < 8.0 && sameRealtime && directionOk,
                    id + ", ff chord, " + c.name, detail);
         }

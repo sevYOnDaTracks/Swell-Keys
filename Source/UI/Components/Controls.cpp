@@ -105,13 +105,13 @@ void ToggleSwitch::resized() { button.setBounds (getLocalBounds()); }
 
 int ToggleSwitch::preferredWidth() const
 {
-    const int tw = (int) std::ceil (spacedTextWidth (label, uiFont (kLabelFont, true), 0.02f));
+    const int tw = (int) std::ceil (spacedTextWidth (label, uiFont (kLabelFont, true), capsTracking (label, 0.02f)));
     return placement == LabelPlacement::right ? 34 + 8 + tw : juce::jmax (34, tw);
 }
 
 bool ToggleSwitch::textFits() const
 {
-    const float tw = spacedTextWidth (label, uiFont (kLabelFont, true), 0.02f);
+    const float tw = spacedTextWidth (label, uiFont (kLabelFont, true), capsTracking (label, 0.02f));
     return placement == LabelPlacement::right ? 34.0f + 8.0f + tw <= (float) getWidth() + 0.5f : tw <= (float) getWidth() + 0.5f;
 }
 
@@ -145,7 +145,7 @@ void ToggleSwitch::Switch::paintButton (juce::Graphics& g, bool over, bool down)
     g.setColour ((on ? colours::glow : colours::textDim).withMultipliedAlpha (a));
     g.fillEllipse (knob);
     g.setColour ((on ? colours::text : colours::textDim).withMultipliedAlpha (a));
-    drawSpacedText (g, owner.label, text, uiFont (kLabelFont, true), 0.02f,
+    drawSpacedText (g, owner.label, text, uiFont (kLabelFont, true), capsTracking (owner.label, 0.02f),
                     owner.placement == LabelPlacement::right ? juce::Justification::centredLeft : juce::Justification::centredTop);
 }
 
@@ -197,7 +197,7 @@ void SegmentedControl::mouseExit (const juce::MouseEvent&) { hover = -1; repaint
 bool SegmentedControl::textFits() const
 {
     for (int i = 0; i < labels.size(); ++i)
-        if (spacedTextWidth (labels[i], uiFont (fontHeight, true), 0.03f) > (float) getSegmentBounds (i).getWidth() - 8.0f) return false;
+        if (spacedTextWidth (labels[i], uiFont (fontHeight, true), capsTracking (labels[i], 0.03f)) > (float) getSegmentBounds (i).getWidth() - 8.0f) return false;
     return true;
 }
 
@@ -232,7 +232,7 @@ void SegmentedControl::paint (juce::Graphics& g)
             g.fillRect ((float) getSegmentBounds (i).getX() - 0.5f, b.getY() + 7.0f, 1.0f, b.getHeight() - 14.0f);
         }
         g.setColour ((sel ? colours::glow : (i == hover ? colours::text : colours::text.withAlpha (0.7f))).withMultipliedAlpha (a));
-        drawSpacedText (g, labels[i], s, uiFont (fontHeight, true), 0.03f, juce::Justification::centred);
+        drawSpacedText (g, labels[i], s, uiFont (fontHeight, true), capsTracking (labels[i], 0.03f), juce::Justification::centred);
     }
 }
 
@@ -292,7 +292,7 @@ void ChoiceGrid::mouseExit (const juce::MouseEvent&) { hover = -1; repaint(); }
 bool ChoiceGrid::textFits() const
 {
     for (int i = 0; i < (int) cells.size(); ++i)
-        if (spacedTextWidth (cells[(size_t) i].label, uiFont (fontHeight, true), 0.02f) > (float) getCellBounds (i).getWidth() - 4.0f) return false;
+        if (spacedTextWidth (cells[(size_t) i].label, uiFont (fontHeight, true), capsTracking (cells[(size_t) i].label, 0.02f)) > (float) getCellBounds (i).getWidth() - 4.0f) return false;
     return true;
 }
 
@@ -317,7 +317,7 @@ void ChoiceGrid::paint (juce::Graphics& g)
         g.setColour ((sel ? accent : (i == hover ? accent.withAlpha (0.5f) : colours::border)).withMultipliedAlpha (a));
         g.drawRoundedRectangle (r, 6.0f, sel ? 1.2f : 1.0f);
         g.setColour ((sel ? colours::glow : colours::text.withAlpha (0.78f)).withMultipliedAlpha (a));
-        drawSpacedText (g, cells[(size_t) i].label, r, uiFont (fontHeight, true), 0.02f, juce::Justification::centred);
+        drawSpacedText (g, cells[(size_t) i].label, r, uiFont (fontHeight, true), capsTracking (cells[(size_t) i].label, 0.02f), juce::Justification::centred);
     }
 }
 }

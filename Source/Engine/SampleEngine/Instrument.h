@@ -52,6 +52,9 @@ public:
     KeyMap keyMap;
     float levelGain = 1.0f;          // loudness matching between instruments (see InstrumentLoader)
     float levelGainDb = 0.0f;
+    float loudnessDb = -150.0f;          // matched loudness: median attack RMS of the middle notes after the level gain
+    float loudPlayingPeakDb = -150.0f;   // estimated peak of loud chords / clusters / arpeggios after the level gain
+    float headroomCutDb = 0.0f;          // how much that estimate lowered the level below the loudness match
     int lowestRoot = 0, highestRoot = 127;
     juce::StringArray missingFiles;  // listed in the UI, the rest of the instrument still plays
     // Seconds kept resident after each streamed sample's start for Sample Reverse (LoadOptions::reverseResidentSeconds,

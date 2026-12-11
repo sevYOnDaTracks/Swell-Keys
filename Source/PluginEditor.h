@@ -72,6 +72,7 @@ private:
     };
 
     void paintContent (juce::Graphics&);
+    void paintWordmark (juce::Graphics&, float x);   // "Swell Keys" and its tagline, right of the logo divider
     void layoutContent();
     void timerCallback() override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;

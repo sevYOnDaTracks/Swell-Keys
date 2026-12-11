@@ -713,3 +713,33 @@ Merged on the scaffold `e7de801` in the order A (`25f6976`), B (`4b47c21`), C (`
 - B: a second 1-byte-per-frame gate buffer (13.9 MB per instance at 48 kHz instead of 12.3 MB) keeps the delayed dry path intact when the effect is switched off with Grid Align on. Sleep and idle use an exact "nothing audible left to play" test instead of fixed 2·S timers (worst case 2·S + crossfade + 20 ms gate). Note-ons are ignored while off; in the stopped, note-anchored mode a note during a capture joins it. A transport start counts as a jump only on the synced grid. Sync off with a musical division free-runs at the current tempo (only Free uses `rfxFreeMs`). In the synced grid the host tempo is limited to 1–3000 BPM (30–300 for free-running lengths without Grid Align; the latency and, with Grid Align, the free-running lengths use the grid's tempo; the tail uses the longer of the two). A grid boundary is only taken forward: a small backward re-anchor of the extrapolated grid position on the host PPQ (below the 1/64-beat jump threshold) is ignored, so it never makes a second, tiny segment.
 - C: the convolution is split: the first 2P samples of the IR in `juce::dsp::Convolution` (NonUniform 1024), the rest in its own evenly spread partitioned engine (P ≈ 43 ms), measured 4.2 % of the block at 8 s / 192 kHz instead of JUCE's 2.2 ms spikes. The input history survives an IR change (Length / Tone changes no longer restart the swell). New IRs are loaded into JUCE from the audio thread through a lock-free slot (JUCE requires loads synchronised with `process`). The rise reaches 0 dB at the start of the fade (test C1), not at T.
 - D: module widths 188 / 172 / 186 / 168 (sum still 738); the Reverse module's readout is in its body; switches on the Reverse page have their label on the right; chain positions are 10 / 20 / 30 / 40 (phase 6 inserts between them); the old two-effect `EffectsPanel` became the single-effect detail panel.
+
+---
+
+## 11. Merge with `main` (output levels, owner's defaults, Geist, CI)
+
+`main` at `0c3fd06` merged into this branch (a merge commit, no rebase). What `main` brought: the owner's defaults (`63d335b`: Reverb Ambient 25 %, 3.27 s, size 70, HQ; Delay on, Ping-Pong, 1/4, mix 10 %, feedback 20 %; envelope Linear, A 0, D 2 s, S 100 %, R 0.45 s; `params::legacyDefaults` keeps Exponential for states without `envCurve`), the Geist typography and wordmark (`bd412c7`), the look-ahead output limiter and louder levels (`0fb0275`, `0c3fd06`), the GitHub Actions build (`08dc15e`) and the MSVC-safe `ringMask` (`8326bf3`).
+
+**Conflicts and how they were resolved.**
+- `PluginProcessor.cpp`:
+  - Chain: voices (Sample Reverse) → Tempo Reverse → Delay → Reverse Reverb → Reverb → master volume → `OutputLimiter` (main's limiter stays the very last stage, after the volume).
+  - Latency: the host is told **limiter look-ahead + Grid Align segment**. `reportedLatency` became `gridAlignLatency` (the Grid Align part, still what the audio thread reads for the dry delay); `limiterLatency` holds the limiter part. A single `reportLatency()` calls `setLatencySamples (limiterLatency + gridAlignLatency)`, from the constructor, `prepareToPlay` (after the limiter is prepared and the Grid Align part recomputed) and the message-thread `updateReportedLatency`. Neither part can overwrite the other. Getters: `getGridAlignLatencySamples()`, `getOutputLimiterLatencySamples()`, `getReportedLatencySamples()` (the sum).
+  - Tail: the reverse terms (Tempo Reverse 2·S + Grid Align latency, Reverse Reverb) plus main's 1.5 ms limiter look-ahead.
+  - `setStateInformation`: main's `legacyDefaults` rule first (a state without `envCurve` keeps Exponential), then the branch's rule (every other absent parameter takes its default: reverse off). The effect-switch rule (`revOn`/`dlyOn` absent → off) runs before both, unchanged.
+- `Parameters`: merged without textual conflict: main's `defaults` / `legacyDefaults` and the branch's `rvs*` / `rfx*` / `rrv*` (version hint 3, every reverse feature off / Forward).
+- `InstrumentLoader.cpp`: both sides' helpers kept (the reverse-residency estimate and main's loud-gesture peak estimate, `readStreamed` reads past the resident part, which reverse residency only makes longer).
+- `PluginEditor.cpp`, `EffectsPanel.cpp`: the branch's rack / mode badge / single-effect detail panel, with main's Geist fonts and tracking. `EffectsPanel` stays: it is the Delay / Reverb detail editor opened from the rack (`ModuleEditor`).
+- Tests (`EngineTests.cpp`, `TestCommon.h`, `CMakeLists.txt`): `--level-only` and `--reverse-only` both kept; in the full run `runLevelTests` comes before the reverse tests, as §9 planned.
+- README / TEST_REPORT: both sides' sections kept.
+
+**Follow-up changes made by the merge.**
+- Typography: the rule of main (tracking only on all-caps labels) applied to the rack and the Reverse page through `capsTracking (text, k)` (`SwellKeysLook.h`; main's `drawButtonText` uses it too): mixed-case switch, segment and grid labels ("Loop", "Ping-Pong", "1 Bar"), sentence-case subtitles and readouts are drawn without extra tracking. Every text is Geist.
+- Reverse page latency line: "No latency added: reversed audio is one segment late" (was "Latency 0 ms", no longer true with the limiter's 1.5 ms); the Grid Align line still shows the Grid Align part only.
+- `Voice::renderReverseImpl`: `ringMask` made `static constexpr` like main's fix in `renderImpl` (MSVC refuses the implicit capture in the `tap` lambda). No other MSVC-only construct was found in the reverse code (scan for local constexpr used in lambdas without a default capture, VLAs, designated initialisers).
+- Tests updated where the merge changes the expectation:
+  - R1: the owner's defaults (instead of the old light ones) and the envelope defaults must stay unchanged.
+  - R2: a state without `envCurve` nor reverse parameters comes back Exponential with reverse off (the two restore rules together).
+  - R5: no reverse latency at the defaults, the host is told the limiter's look-ahead; the tail adds the 1.5 ms look-ahead.
+  - R7: the "Forward chord already passes -1 dBFS" exception (Classic marimba) is gone: every configuration must stay at or below the limiter's -1 dBFS ceiling.
+  - Tempo Reverse through the processor: Grid Align values read from `getGridAlignLatencySamples()`, and a new check of the sum (limiter + Grid Align at 48 and 96 kHz, Align on / off, timer ticks, `prepareToPlay`).
+  - D1: a fresh rack shows the owner's defaults (Delay and Reverb on with their values, reverse modules off).

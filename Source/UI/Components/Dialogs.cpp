@@ -38,9 +38,14 @@ private:
     }
 };
 
-std::unique_ptr<juce::AlertWindow> makeDialog (const juce::String& title, const juce::String& message)
+// The editor's look and feel is set straight away: AlertWindow lays out its title and message and gives its text
+// editors their font while it is still unparented (default look and feel, system font), and only re-reads them on a
+// look-and-feel change. Without this the title, the message and pre-filled text were drawn in the system font.
+std::unique_ptr<juce::AlertWindow> makeDialog (juce::Component& host, const juce::String& title, const juce::String& message)
 {
-    return std::make_unique<EditorDialog> (title, message, juce::MessageBoxIconType::NoIcon);
+    auto w = std::make_unique<EditorDialog> (title, message, juce::MessageBoxIconType::NoIcon);
+    w->setLookAndFeel (&host.getLookAndFeel());
+    return w;
 }
 
 void launch (juce::Component& host, std::unique_ptr<juce::AlertWindow> owned, std::function<void (juce::AlertWindow&, int)> onResult)
@@ -70,13 +75,14 @@ juce::Component& hostFor (juce::Component& c)
 void askForText (juce::Component& host, const juce::String& title, const juce::String& message, const std::vector<Field>& fields,
                  const juce::String& okText, std::function<void (const juce::StringArray&)> onOk)
 {
-    auto w = makeDialog (title, message);
+    auto w = makeDialog (host, title, message);
     for (size_t i = 0; i < fields.size(); ++i)
     {
         w->addTextEditor ("field" + juce::String ((int) i), fields[i].initialText, fields[i].label);
         if (auto* te = w->getTextEditor ("field" + juce::String ((int) i)))
         {
             te->setFont (uiFont (15.0f));
+            te->applyFontToAllText (uiFont (15.0f));   // the pre-filled text too, not only what is typed later
             te->setIndents (8, 6);
         }
     }
@@ -99,7 +105,7 @@ void askForText (juce::Component& host, const juce::String& title, const juce::S
 void confirm (juce::Component& host, const juce::String& title, const juce::String& message, const juce::String& okText,
               std::function<void()> onOk)
 {
-    auto w = makeDialog (title, message);
+    auto w = makeDialog (host, title, message);
     w->addButton (okText, 1, juce::KeyPress (juce::KeyPress::returnKey));
     w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
     launch (host, std::move (w), [onOk] (juce::AlertWindow&, int result) { if (result == 1 && onOk) onOk(); });
@@ -107,7 +113,7 @@ void confirm (juce::Component& host, const juce::String& title, const juce::Stri
 
 void inform (juce::Component& host, const juce::String& title, const juce::String& message)
 {
-    auto w = makeDialog (title, message);
+    auto w = makeDialog (host, title, message);
     w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
     launch (host, std::move (w), {});
 }

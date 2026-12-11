@@ -232,7 +232,7 @@ void Voice::renderImpl (const T* l, const T* r, float scale, float* outL, float*
     double inc = incStart;
     const double loopLen = (double) (loopEnd - loopStart);
     const float gain = velocityGain * scale;
-    constexpr juce::int64 ringMask = DiskStreamer::kRingFrames - 1;
+    static constexpr juce::int64 ringMask = DiskStreamer::kRingFrames - 1;
     constexpr int kConsumeInterval = 256;   // output samples between two read-position updates (power of two)
 
     auto hermiteAt = [] (float frac, float y0, float y1, float y2, float y3) noexcept
@@ -341,7 +341,7 @@ void Voice::renderReverseImpl (const T* l, const T* r, float scale, float* outL,
     double inc = incStart;
     const double loopLen = (double) (loopEnd - loopStart);
     const float gain = velocityGain * scale;
-    constexpr juce::int64 ringMask = DiskStreamer::kRingFrames - 1;
+    static constexpr juce::int64 ringMask = DiskStreamer::kRingFrames - 1;   // static: MSVC refuses the implicit capture in 'tap'
     constexpr int kConsumeInterval = 256;
     const float mixTarget = context != nullptr && std::isfinite (context->reverseMix) ? juce::jlimit (0.0f, 1.0f, context->reverseMix) : mixNow;
     const bool pingPong = revMode == reverse::Mode::pingPong;

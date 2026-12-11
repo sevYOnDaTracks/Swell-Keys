@@ -168,9 +168,9 @@ void ReverseSection::paint (juce::Graphics& g)
     const float tx = glyphArea.getRight() + 10.0f;
     const float tw = r.getWidth() - tx - (power != nullptr ? 48.0f : (float) kPad);
     g.setColour (on ? colours::text : colours::textDim);
-    drawSpacedText (g, title, { tx, 7.0f, tw, 18.0f }, uiFont (13.5f, true), 0.2f, juce::Justification::centredLeft);
+    drawSpacedText (g, title, { tx, 7.0f, tw, 18.0f }, uiFont (13.5f, true), capsTracking (title, 0.2f), juce::Justification::centredLeft);
     g.setColour (on ? accent : colours::textDim);
-    drawSpacedText (g, subtitle, { tx, 25.0f, tw, 16.0f }, uiFont (12.0f), 0.02f, juce::Justification::centredLeft);
+    drawSpacedText (g, subtitle, { tx, 25.0f, tw, 16.0f }, uiFont (12.0f), 0.0f, juce::Justification::centredLeft);
     g.setColour (colours::border.withAlpha (0.55f));
     g.fillRect (r.getX() + 12.0f, (float) kHeaderHeight - 0.5f, r.getWidth() - 24.0f, 1.0f);
     paintSection (g);
@@ -328,7 +328,7 @@ void TempoReverseSection::paintSection (juce::Graphics& g)
 {
     const float a = isPowerOn() ? 1.0f : 0.5f;
     g.setColour (colours::text.withAlpha (a));
-    drawSpacedText (g, readout, readoutArea.toFloat(), uiFont (12.0f, true), 0.02f, juce::Justification::centredLeft);
+    drawSpacedText (g, readout, readoutArea.toFloat(), uiFont (12.0f, true), 0.0f, juce::Justification::centredLeft);
     const auto bar = phaseArea.toFloat();
     g.setColour (colours::border);
     g.fillRoundedRectangle (bar, 2.0f);
@@ -347,7 +347,7 @@ void TempoReverseSection::refresh()
     const auto s = proc.currentFxSettings (proc.getHostBpm()).tempoReverse;
     setActive (freeLength, s.division == reverse::kFxDivisionFree);
     const double seg = tempoReverseSegmentSeconds (proc);
-    const int reported = proc.getReportedLatencySamples();
+    const int reported = proc.getGridAlignLatencySamples();   // the Grid Align part (the limiter's 1.5 ms is always there)
     const double sr = proc.getCurrentSampleRate() > 0.0 ? proc.getCurrentSampleRate() : 48000.0;
     juce::String lat;
     bool warn = false;
@@ -359,7 +359,7 @@ void TempoReverseSection::refresh()
     else if (reported > 0)
         lat = "Latency " + juce::String (juce::roundToInt ((double) reported / sr * 1000.0)) + " ms reported (Grid Align)";
     else
-        lat = "Latency 0 ms: reversed audio is one segment late";
+        lat = "No latency added: reversed audio is one segment late";
     const auto r = tempoReverseReadout (proc);
     const bool run = proc.isTempoReverseRunning();
     const float ph = run ? proc.getTempoReversePhase() : 0.0f;

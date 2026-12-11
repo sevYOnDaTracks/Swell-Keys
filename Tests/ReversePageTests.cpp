@@ -222,6 +222,29 @@ void testRackModules (SwellKeysProcessor& p, SwellKeysEditor& ed)
     check (widths + 3 * FxRack::kGap == 738 && ! rack.isOverflowing() && ! rack.isChevronShown (true) && ! rack.isChevronShown (false) && ! rack.areDotsShown(),
            "module widths fill the rack exactly, no scrolling affordance while everything fits", juce::String (widths) + " + 3 x 8 px");
 
+    // A fresh instance shows the owner's defaults (main, 63d335b): Delay ON (Ping-Pong, synced 1/4, mix 10 %, feedback
+    // 20 %), Reverb ON (mix 25 %, 3.27 s, HQ), both reverse modules off.
+    {
+        auto* delay = dynamic_cast<DelayModule*> (rack.findModule ("delay"));
+        auto* reverb = dynamic_cast<ReverbModule*> (rack.findModule ("reverb"));
+        auto* dMix = delay != nullptr ? mixSliderOf (*delay) : nullptr;
+        auto* rMix = reverb != nullptr ? mixSliderOf (*reverb) : nullptr;
+        const bool ok = delay != nullptr && reverb != nullptr && dMix != nullptr && rMix != nullptr
+                        && delay->isOn() && reverb->isOn() && ! rack.findModule ("tempoReverse")->isOn() && ! rack.findModule ("reverseReverb")->isOn()
+                        && delay->getSyncPill().getToggleState() && delay->getDivisionKnob().isVisible()
+                        && delay->getDivisionKnob().slider.getTextFromValue (delay->getDivisionKnob().slider.getValue()) == "1/4"
+                        && std::abs (dMix->slider.getValue() - 10.0) < 0.06 && std::abs (delay->getFeedbackKnob().slider.getValue() - 20.0) < 0.06
+                        && std::abs (rMix->slider.getValue() - 25.0) < 0.06 && std::abs (reverb->getLengthKnob().slider.getValue() - 3.27) < 0.006
+                        && reverb->getHQPill().getToggleState();
+        check (ok, "fresh rack shows the owner's defaults: Delay on (sync 1/4, mix 10 %, feedback 20 %), Reverb on (mix 25 %, 3.27 s, HQ), "
+                   "Reverse and Reverse Reverb off",
+               delay != nullptr && reverb != nullptr && dMix != nullptr && rMix != nullptr
+                   ? "delay " + delay->getDivisionKnob().slider.getTextFromValue (delay->getDivisionKnob().slider.getValue()) + ", mix "
+                         + juce::String (dMix->slider.getValue(), 1) + "; reverb mix " + juce::String (rMix->slider.getValue(), 1) + ", "
+                         + juce::String (reverb->getLengthKnob().slider.getValue(), 2) + " s"
+                   : juce::String ("modules missing"));
+    }
+
     // Power switches both ways, Mix sliders both ways, dimmed when off but still usable.
     bool powerBound = true, mixBound = true, dimOk = true;
     juce::StringArray detail;
@@ -300,13 +323,13 @@ void testRackModules (SwellKeysProcessor& p, SwellKeysEditor& ed)
         const bool reset = std::abs (param (p, params::id::dlyFeedback) - params::defaults::dlyFeedback) < 0.01f
                            && std::abs (param (p, params::id::dlyMix) - params::defaults::dlyMix) < 0.01f && param (p, params::id::dlyOn) >= 0.5f;
         check (reset && std::abs (param (p, params::id::revMix) - 33.0f) < 0.01f && gc.begins == 1 && gc.ends == 1 && delay->getParameterIds().size() == 10,
-               "Reset module: Delay back to its light defaults (on, mix 9 %, feedback 20 %) as gestures, the reverb untouched",
+               "Reset module: Delay back to its defaults (on, mix 10 %, feedback 20 %) as gestures, the reverb untouched",
                juce::String (delay->getParameterIds().size()) + " parameters");
         rack.findModule ("reverb")->resetToDefaults();
         bool ownDefaults = true;
         for (auto* id : params::effectIds) ownDefaults &= std::abs (p.apvts.getParameter (id)->getValue() - p.apvts.getParameter (id)->getDefaultValue()) < 1.0e-4f;
         check (ownDefaults && param (p, params::id::revOn) >= 0.5f && param (p, params::id::dlyOn) >= 0.5f,
-               "after Reset module, Delay and Reverb are both on at the owner's light defaults");
+               "after Reset module, Delay and Reverb are both on at the owner's defaults");
         bool rfx = true;
         auto* rev = rack.findModule ("tempoReverse");
         setParam (p, params::id::rfxDivision, 6.0f);
@@ -710,7 +733,7 @@ void testReversePage (SwellKeysProcessor& p, SwellKeysEditor& ed, const juce::St
     {
         auto& b = page.getTempoSection();
         page.refresh();
-        const bool line0 = b.getLatencyText() == "Latency 0 ms: reversed audio is one segment late";
+        const bool line0 = b.getLatencyText() == "No latency added: reversed audio is one segment late";
         const bool freeGreyed = ! b.freeLength.isEnabled();
         b.grid.clickCell (reverse::kFxDivisionFree);
         pumpMessages (30);

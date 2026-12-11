@@ -348,6 +348,14 @@ void testLoaderDecisions (const TestLibrary& lib)
            + juce::String (DiskStreamer::kNumChannels) + " channels");
     check (st.analyses.size() == ram.analyses.size() && same (st.instrument->levelGainDb, ram.instrument->levelGainDb),
            "without a cache, streamed samples are still analysed on the whole file (same loudness match)");
+    {
+        // The estimate renders 1.25 s and more of each sample: far past the resident part (preload 4096 frames here),
+        // which it reads from the files. Same value, so the level never depends on the streaming settings.
+        const float estRam = estimateLoudPlayingPeakDb (*ram.instrument), estSt = estimateLoudPlayingPeakDb (*st.instrument);
+        check (same (estSt, estRam) && same (st.instrument->loudPlayingPeakDb, ram.instrument->loudPlayingPeakDb) && estRam > -150.0f,
+               "loud-playing peak estimate: same streamed (preload 4096, read past it from the files) as in RAM",
+               juce::String (estSt, 3) + " / " + juce::String (estRam, 3) + " dBFS before the level gain");
+    }
 
     // Automatic mode: decided on the decoded size of the instrument.
     const auto decoded = estimateDecodedBytes (*entry);
@@ -370,7 +378,9 @@ void testLoaderDecisions (const TestLibrary& lib)
     auto cached = load (cachedEntry, lib.root, streamingOptions (StreamingMode::always));
     check (cached.instrument != nullptr && cached.instrument->streamedSampleCount() == streamed
            && (int) cached.analyses.size() == (int) ram.analyses.size() - streamed
-           && same (cached.instrument->levelGainDb, ram.instrument->levelGainDb),
+           && same (cached.instrument->levelGainDb, ram.instrument->levelGainDb)
+           && same (cached.instrument->loudPlayingPeakDb, ram.instrument->loudPlayingPeakDb)
+           && same (estimateLoudPlayingPeakDb (*cached.instrument), estimateLoudPlayingPeakDb (*ram.instrument)),
            "cached analysis: streamed samples are not decoded entirely (only fresh analyses returned)",
            juce::String ((int) cached.analyses.size()) + " fresh of " + juce::String ((int) ram.analyses.size()));
     if (cached.instrument != nullptr)

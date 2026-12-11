@@ -4,6 +4,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "Engine/VoiceManager/VoiceManager.h"
 #include "Engine/Effects/EffectsChain.h"
+#include "Engine/Effects/OutputLimiter.h"
 #include "Library/LibraryService.h"
 #include "Library/PresetManager/PresetManager.h"
 #include "Parameters/Parameters.h"
@@ -79,6 +80,12 @@ public:
     // Peak since the last call (the UI meter consumes it, so a single reader is assumed).
     float takePeak (int channel) noexcept { return channel == 0 ? peakL.exchange (0.0f) : peakR.exchange (0.0f); }
     bool isSustainDown() const noexcept { return sustainDown.load(); }
+    // Look-ahead peak limiter at the very end of the output (Engine/Effects/OutputLimiter.h): samples it has reduced
+    // since the processor was created, and its deepest reduction (dB, >= 0) since the last take. Switching it off is
+    // for the tests only (comparisons): the output is then only delayed by the same latency.
+    juce::int64 getLimitedSampleCount() const noexcept { return limitedSamples.load(); }
+    float takeLimiterMaxReductionDb() noexcept { return juce::jmax (0.0f, -juce::Decibels::gainToDecibels (limiterMinGain.exchange (1.0f), -200.0f)); }
+    void setOutputLimiterEnabled (bool on) noexcept { limiterEnabled = on; }
     float getPitchBendSemis() const noexcept { return bendDisplay.load(); }
     double getCurrentSampleRate() const noexcept { return currentRate.load(); }
     int getCurrentBlockSize() const noexcept { return currentBlock.load(); }
@@ -105,7 +112,10 @@ public:
     bool isReverseReverbRunning() const noexcept { return reverseReverbRunning.load(); }
     bool isReverseReverbReady() const noexcept { return effects.reverseReverbEngine().isImpulseReady(); }
     bool isReverseReverbImpulseBuilt() const noexcept { return effects.reverseReverbEngine().isLatestImpulseBuilt(); }   // tests
-    int getReportedLatencySamples() const noexcept { return reportedLatency.load(); }   // what the host was told
+    // Latency the host is told (getLatencySamples): the output limiter's look-ahead + the Grid Align segment.
+    int getGridAlignLatencySamples() const noexcept { return gridAlignLatency.load(); }    // Tempo Reverse Grid Align part (0 when off)
+    int getOutputLimiterLatencySamples() const noexcept { return limiterLatency.load(); }   // limiter part (1.5 ms at most)
+    int getReportedLatencySamples() const noexcept { return limiterLatency.load() + gridAlignLatency.load(); }
     // The Sample Reverse settings new notes get now (parameters + the last block's tempo and time signature).
     swellkeys::reverse::SampleReverseParams currentSampleReverseParams() const noexcept;
     // A reverse-resident version of the instrument was requested and has not been delivered yet.
@@ -134,6 +144,7 @@ private:
     void deliver (swellkeys::Instrument::Ptr, const juce::String& id, const juce::String& error);
     void readTransport() noexcept;                          // audio thread: play head -> transport, tempo atomics
     void updateReportedLatency (bool immediate);            // message thread (timer: false) / prepareToPlay (true)
+    void reportLatency();                                   // setLatencySamples (limiter + Grid Align)
     bool wantsReverseResidency() const noexcept;
     void syncPresetModel();                                 // message thread: gives the current model to the presets
     using ParamValues = std::map<juce::String, float>;      // parameter id -> real value
@@ -194,6 +205,10 @@ private:
         std::atomic<float>* rrvTone = nullptr; std::atomic<float>* rrvFade = nullptr;
     } rvp;
     swellkeys::fx::EffectsChain effects;
+    swellkeys::fx::OutputLimiter outputLimiter;
+    std::atomic<bool> limiterEnabled { true };
+    std::atomic<juce::int64> limitedSamples { 0 };
+    std::atomic<float> limiterMinGain { 1.0f };
     std::atomic<double> hostBpm { 120.0 };
     std::atomic<bool> reverbRunning { false }, delayRunning { false };
     // Reverse: transport of the current block (audio thread), what the UI and the message thread may read.
@@ -201,7 +216,8 @@ private:
     std::array<int, swellkeys::fx::FxContext::kMaxNoteOns> noteOnOffsets {};
     std::atomic<bool> hostHasTempo { false }, tempoReverseRunning { false }, reverseReverbRunning { false };
     std::atomic<int> timeSigNum { 4 }, timeSigDen { 4 };
-    std::atomic<int> reportedLatency { 0 };     // latency reported to the host (setLatencySamples), read by the audio thread
+    std::atomic<int> gridAlignLatency { 0 };    // Grid Align part of the reported latency, read by the audio thread (dry delay)
+    std::atomic<int> limiterLatency { 0 };      // output limiter part of the reported latency (its look-ahead at this rate)
     // Grid Align latency: the last real host tempo (blocks, or the saved state before the first block) and the tempo
     // the reported latency was computed from (hysteresis while playing, latched offline).
     std::atomic<bool> hostPlaying { false }, knownTempo { false }, appliedTempoKnown { false };
