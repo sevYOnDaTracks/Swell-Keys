@@ -59,8 +59,12 @@ static void testFormat (juce::AudioPluginFormat& format, const juce::String& pat
             inst->processBlock (buf, midi);
             for (int c = 0; c < 2; ++c) for (int i = 0; i < 256; ++i) finite &= std::isfinite (buf.getSample (c, i));
         }
+        const int latency = inst->getLatencySamples();
         inst->releaseResources();
         check (finite, "plays MIDI at " + juce::String (sr / 1000.0, 1) + " kHz without invalid samples");
+        // The output limiter's look-ahead, reported through the format so the host compensates it: 1.5 ms rounded down.
+        check (latency == (int) std::floor (0.0015 * sr) && latency > 0, "reports its latency to the host at " + juce::String (sr / 1000.0, 1) + " kHz",
+               juce::String (latency) + " samples (" + juce::String (latency * 1000.0 / sr, 2) + " ms)");
     }
 
     juce::MemoryBlock state;

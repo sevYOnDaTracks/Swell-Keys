@@ -79,9 +79,11 @@ public:
     // Peak since the last call (the UI meter consumes it, so a single reader is assumed).
     float takePeak (int channel) noexcept { return channel == 0 ? peakL.exchange (0.0f) : peakR.exchange (0.0f); }
     bool isSustainDown() const noexcept { return sustainDown.load(); }
-    // Safety limiter at the very end of the output (Engine/Effects/OutputLimiter.h): samples it has reduced since
-    // the processor was created (0 in normal playing). Switching it off is for the tests only (comparisons).
+    // Look-ahead peak limiter at the very end of the output (Engine/Effects/OutputLimiter.h): samples it has reduced
+    // since the processor was created, and its deepest reduction (dB, >= 0) since the last take. Switching it off is
+    // for the tests only (comparisons): the output is then only delayed by the same latency.
     juce::int64 getLimitedSampleCount() const noexcept { return limitedSamples.load(); }
+    float takeLimiterMaxReductionDb() noexcept { return juce::jmax (0.0f, -juce::Decibels::gainToDecibels (limiterMinGain.exchange (1.0f), -200.0f)); }
     void setOutputLimiterEnabled (bool on) noexcept { limiterEnabled = on; }
     float getPitchBendSemis() const noexcept { return bendDisplay.load(); }
     double getCurrentSampleRate() const noexcept { return currentRate.load(); }
@@ -160,6 +162,7 @@ private:
     swellkeys::fx::OutputLimiter outputLimiter;
     std::atomic<bool> limiterEnabled { true };
     std::atomic<juce::int64> limitedSamples { 0 };
+    std::atomic<float> limiterMinGain { 1.0f };
     std::atomic<double> hostBpm { 120.0 };
     std::atomic<bool> reverbRunning { false }, delayRunning { false };
 

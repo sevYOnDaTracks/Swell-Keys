@@ -27,6 +27,8 @@ SwellKeysProcessor::SwellKeysProcessor()
     fxp.dlyDivision = raw (params::id::dlyDivision); fxp.dlyFeedback = raw (params::id::dlyFeedback); fxp.dlyMix = raw (params::id::dlyMix);
     fxp.dlyLowCut = raw (params::id::dlyLowCut);   fxp.dlyHighCut = raw (params::id::dlyHighCut); fxp.dlyMode = raw (params::id::dlyMode);
     fxp.dlyWidth = raw (params::id::dlyWidth);
+    // The output limiter's look-ahead, before the host prepares the plug-in (updated for the real rate in prepareToPlay).
+    setLatencySamples (outputLimiter.getLatencySamples());
 
     client = std::make_shared<LibraryService::Client>();
     client->deliver = [this] (Instrument::Ptr inst, const juce::String& id, const juce::String& error) { deliver (inst, id, error); };
@@ -410,6 +412,7 @@ void SwellKeysProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     scratch.calloc ((size_t) scratchSize * 2);
     effects.prepare (sampleRate);   // allocates every effect buffer for this rate; tails cleared, both effects asleep
     outputLimiter.prepare (sampleRate);
+    setLatencySamples (outputLimiter.getLatencySamples());   // the limiter's look-ahead (1.5 ms at most)
     reverbRunning = false;
     delayRunning = false;
     keyboardState.reset();
@@ -441,7 +444,7 @@ double SwellKeysProcessor::getTailLengthSeconds() const
     const auto fx = currentFxSettings (hostBpm.load());
     if (fx.delayOn)  tail += fx::EffectsChain::delayTailSeconds (fx.delay);
     if (fx.reverbOn) tail += fx::EffectsChain::reverbTailSeconds (fx.reverb);
-    return tail;
+    return tail + (double) fx::OutputLimiter::kMaxLatencyMs * 0.001;   // the limiter's look-ahead
 }
 
 fx::FxSettings SwellKeysProcessor::currentFxSettings (double bpm) const noexcept
@@ -653,11 +656,19 @@ void SwellKeysProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         buffer.applyGain (masterGain.getTargetValue());
     masterGain.skip (numSamples);
 
-    // Safety limiter, last: idle and bit-exact unless a sample would go above -0.3 dBFS (extreme cases only, the
-    // instrument levels keep loud playing below -2 dBFS).
-    if (limiterEnabled.load (std::memory_order_relaxed))
-        if (const int limited = outputLimiter.process (buffer.getWritePointer (0), buffer.getNumChannels() >= 2 ? buffer.getWritePointer (1) : nullptr, numSamples))
+    // Look-ahead peak limiter, last (always runs: its latency is reported to the host). Bit-exact delay below its
+    // ceiling (-1 dBFS true peak); the instrument levels keep single notes below it and loud velocity-127 gestures
+    // a few dB above it at most.
+    {
+        const int limited = outputLimiter.process (buffer.getWritePointer (0), buffer.getNumChannels() >= 2 ? buffer.getWritePointer (1) : nullptr,
+                                                   numSamples, limiterEnabled.load (std::memory_order_relaxed));
+        if (limited > 0)
+        {
             limitedSamples.fetch_add (limited, std::memory_order_relaxed);
+            const float g = outputLimiter.takeMinGain();
+            if (g < limiterMinGain.load (std::memory_order_relaxed)) limiterMinGain.store (g, std::memory_order_relaxed);
+        }
+    }
 
     // Safety: a non-finite sample would poison the host's mix bus (checked per sample: min/max based
     // magnitude functions can skip NaN).

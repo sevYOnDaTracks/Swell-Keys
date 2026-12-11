@@ -350,7 +350,8 @@ void finaliseInstrument (Instrument& inst, const std::vector<int>& roots, const 
             float g = juce::jlimit (-opt.maxGainDb, opt.maxGainDb, opt.targetAttackRmsDb - median);
             g = juce::jmin (g, opt.maxPeakAfterGainDb - maxPeak);
             // Loud playing: chords, clusters and pedalled arpeggios add synchronous attacks (high crest factor
-            // instruments: mallets, plucks), far above the single loudest note. Their estimated peak keeps headroom.
+            // instruments: mallets, plucks), far above the single loudest note. Their estimated peak is capped a few
+            // dB above the output limiter's ceiling: the limiter takes those dB off the attacks.
             const float loudPeak = estimateLoudPlayingPeakDb (inst);
             if (loudPeak > -150.0f && g > opt.maxLoudPlayingPeakDb - loudPeak)
             {

@@ -20,7 +20,8 @@ Tools/uninstall.sh [--all]                                         # --all : ré
 Autres outils (dans `build/…_artefacts/Release/`) :
 
 - `SwellKeysTests <bibliothèque> [--quick] [--report fichier.md]` — tests du moteur (synthétiques + vraie bibliothèque).
-  `--level-only` : seulement les niveaux de sortie (tableau par instrument : accords, clusters, arpèges, limiteur).
+  `--level-only` : seulement les niveaux de sortie (tableau par instrument : volume apparié, accords, clusters,
+  arpèges, glissando, réduction du limiteur, crête vraie, contrôle de distorsion).
 - `SwellKeysTests <bibliothèque> --screenshots Tests/out/screenshots` — captures PNG 1440×810 de l'interface (vue
   principale, favoris, recherche, Library & Settings, fenêtre Save As, `art-*.png` : chaque illustration dans le
   bandeau et les vignettes du navigateur) avec la vraie bibliothèque ; presets et
@@ -66,15 +67,21 @@ Résultats mesurés et défauts corrigés : `Documentation/TEST_REPORT.md`.
 
 ## Niveau de sortie
 
-- Égalisation : chaque instrument est amené au même volume d'attaque (note seule, −25 dB RMS, médiane du médium),
-  **sauf si cela le ferait saturer en jeu fort**. Au chargement, le plugin estime à partir des samples la crête
-  d'accords à deux mains, de clusters de 10 touches et d'arpèges à la pédale joués à vélocité 127, et baisse le gain
-  pour qu'elle reste à −2 dBFS (≈ 80 ms par instrument, aucun nom codé en dur). Ces −2 dBFS ne valent que pour ces
-  gestes : un glissando rapide ou un cluster plus large peut monter jusqu’à environ −0,7 dBFS (mesuré), toujours sous 0 dBFS.
-  Les instruments à forte crête (maillets, plucks) sonnent donc plus bas sur une note seule que les pianos : c'est
-  le prix d'aucune saturation (seul réglage : `LoadOptions::maxLoudPlayingPeakDb`).
-- Limiteur de sécurité en toute fin de chaîne (plafond −0,3 dBFS, latence 0) : inactif et bit-exact en jeu normal,
-  il ne sert que dans les cas extrêmes (20 notes fortissimo avec le volume master à +6 dB).
+- Égalisation : chaque instrument est amené au même volume d'attaque (note seule, **−23 dB RMS**, médiane du
+  médium ; −25 dB à la phase des effets légers, −28,8 dB de médiane avant cette révision), la note la plus forte
+  restant à −3 dBFS au plus. Au chargement, le plugin estime à partir des samples la crête d'accords à deux mains,
+  de clusters de 10 touches et d'arpèges à la pédale joués à vélocité 127 (≈ 80 ms par instrument, aucun nom codé en
+  dur) et plafonne le gain pour que cette crête reste à **+3,5 dBFS avant le limiteur**
+  (`LoadOptions::maxLoudPlayingPeakDb`) : le limiteur retire ces quelques dB des attaques au lieu de baisser tout
+  l'instrument. Les instruments à très forte crête (Classic marimba, Phonia, Energy, Cliquer) restent plus bas
+  (jusqu'à 7,7 dB sous les autres) : les monter davantage ferait agir le limiteur en jeu normal.
+- **Limiteur à anticipation** en toute fin de chaîne (`Engine/Effects/OutputLimiter.h`) : plafond −1 dBFS en crête
+  vraie (détection suréchantillonnée 4×), anticipation de 1,5 ms (latence annoncée à l'hôte, qui la compense),
+  rampe de gain douce, maintien 20 ms, relâchement adapté au programme (50 ms après une attaque, 400 ms si la
+  réduction dure), stéréo lié, aucune allocation. Sous le plafond il ne multiplie pas : sortie = entrée retardée,
+  au bit près. Mesuré sur les 34 instruments avec les effets par défaut : jamais d'action sur une note seule, rien ou
+  presque sur un accord de 10 notes à vélocité 100 (0,3 dB au plus, 2 instruments), 4 dB au plus sur les gestes
+  fortissimo à 10 notes, 5,1 dB sur un glissando de 20 notes ; sortie ≤ −1 dBFS en échantillon, ≤ −0,9 dBTP.
 - Mesures avant / après pour les 34 instruments : `Documentation/TEST_REPORT.md`.
 
 ## La bibliothèque
@@ -122,7 +129,7 @@ Source/
   Library/             LibraryScanner, WavMetadata, LibraryIndex (cache JSON), DisplayNames, LibraryService (thread partagé),
                        PresetManager (presets, favoris, récents, tags)
   Engine/Streaming     DiskStreamer (lecture disque des longs samples, rendu hors ligne exact)
-  Engine/Effects       Delay, Reverb (EffectsChain), OutputLimiter (sécurité de sortie, bit-exact au repos)
+  Engine/Effects       Delay, Reverb (EffectsChain), OutputLimiter (limiteur à anticipation 1,5 ms, bit-exact sous le plafond)
   Parameters/          paramètres automatisables à identifiants stables
   UI/                  thème Swell Keys (LookAndFeel), navigateur de presets, page Library & Settings, fenêtres
                        asynchrones (aucune boucle modale), clavier, vu-mètre, Illustrations (images par nom + cache)

@@ -1,6 +1,7 @@
-// Swell Keys - output level tests: loudness matching between instruments and headroom when a pianist plays loud
-// (chords, clusters, pedalled arpeggios), dry and with the light default effects; the chord-peak estimator of the
-// loader on synthetic instruments; the output safety limiter.
+// Swell Keys - output level tests: loudness matching between instruments and what leaves the plug-in when a pianist
+// plays loud (chords, clusters, pedalled arpeggios, glissandi), with the default effects; the chord-peak estimator of
+// the loader on synthetic instruments; the look-ahead output limiter (latency, bit-exact delay below its ceiling,
+// true peak, attack / release, distortion) and its work on the real library.
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "PluginProcessor.h"
@@ -12,6 +13,7 @@
 #include "Library/LibraryScanner/LibraryScanner.h"
 #include "Library/Metadata/DisplayNames.h"
 #include "TestCommon.h"
+#include <complex>
 
 float standaloneLimiterPeak (float inputDb);   // Tests/StandaloneHeaders.cpp
 
@@ -152,153 +154,360 @@ Events atRate (const Events& ev, double rate)
     return out;
 }
 
-struct Peaks
+//==============================================================================
+// Test meters: 4x oversampled true peak (a 96-tap windowed-sinc interpolator per phase, far longer than the
+// limiter's 12-tap detector), a radix-2 FFT, THD+N of a sine.
+struct TruePeakMeter
 {
-    float chord = 0, cluster = 0, arpeggio = 0, single = 0;   // linear
-    float worst() const { return std::max ({ chord, cluster, arpeggio }); }
-};
-
-struct InstrumentLevels
-{
-    juce::String id, error;
-    float levelGainDb = 0;
-    float loudnessDb = -150, estimatedPeakDb = -150;   // the loader's matched loudness and loud-playing peak estimate
-    float headroomCutDb = 0;                          // what the loud-playing estimate took from the loudness match
-    double estimateMs = 0;                            // estimateLoudPlayingPeakDb on the loaded instrument
-    float attackRmsDb = -200;   // single C4 at velocity 127, 400 ms from its onset, after the level gain (dry)
-    Peaks dry, fx;
-    juce::int64 limitedSamples = -1;            // samples the output limiter reduced during the scenarios (0 expected)
-    float extremeLimited = 0, extremeOpen = 0;   // 20 notes ff, master +6 dB, effects on: with / without the limiter
-    float glissando = 0, cluster12 = 0;          // gestures outside the estimate, dry, limiter off (linear)
-    // The estimated gestures (two-hand chord on C2, ten-key cluster on C4: exactly two of the estimator's gestures)
-    // rendered dry, limiter off, at 48 kHz (the estimator's rate) and at other host rates (Hermite interpolation).
-    struct AtRate { double rate; float chord, cluster; };
-    std::vector<AtRate> rates;
-    float estChord = -150, estCluster = -150;   // the loader's estimate of those two exact gestures, after the level gain (dB)
-};
-
-Events twentyNotes()
-{
-    Events ev;
-    for (int k : { 36, 43, 48, 52, 55, 60, 62, 64, 65, 67, 69, 71, 72, 74, 76, 79, 81, 84, 88, 91 })
-        ev.push_back ({ 0, juce::MidiMessage::noteOn (1, k, (juce::uint8) 127) });
-    ev.push_back ({ (int) (1.5 * kSr), juce::MidiMessage::allNotesOff (1) });
-    ev.push_back ({ 3 * kSr, juce::MidiMessage::allSoundOff (1) });
-    return ev;
-}
-
-// Plays the four scenarios one after the other, each followed by enough silence for the voices and the effect tails
-// to die away (all sound off at the end of the scenario window).
-Peaks playScenarios (SwellKeysProcessor& p, float* rmsDb)
-{
-    Peaks pk;
-    const int window = 3 * kSr, gap = 4 * kSr;
-    auto run = [&] (const Events& ev, float& peak, float* rms)
+    static constexpr int H = 48;
+    float taps[3][2 * H] {};
+    float sumAbs = 0.0f;
+    TruePeakMeter()
     {
-        auto events = ev;
-        events.push_back ({ window, juce::MidiMessage::controllerEvent (1, 64, 0) });
-        events.push_back ({ window, juce::MidiMessage::allSoundOff (1) });
-        const auto out = renderProc (p, events, window + gap);
-        peak = allFinite (out) ? peakOf (out, 0, (size_t) window) : 1.0e9f;
-        if (rms != nullptr)
+        auto i0 = [] (double x) { double s = 1, t = 1; for (int k = 1; k < 50; ++k) { t *= (x / (2.0 * k)) * (x / (2.0 * k)); s += t; } return s; };
+        for (int ph = 1; ph < 4; ++ph)
         {
-            size_t onset = 0;
-            while (onset < out.size() && std::abs (out.l[onset]) + std::abs (out.r[onset]) < 1.0e-6f) ++onset;
-            double e = 0;
-            const size_t n = (size_t) (0.4 * kSr);
-            for (size_t i = onset; i < std::min (out.size(), onset + n); ++i) e += (double) out.l[i] * out.l[i] + (double) out.r[i] * out.r[i];
-            *rms = (float) (10.0 * std::log10 (e / (2.0 * (double) n) + 1e-30));
+            double h[2 * H], sum = 0;
+            for (int t = 0; t < 2 * H; ++t)
+            {
+                const double x = (double) (t - H + 1) - ph / 4.0, u = x / (H + 0.5);
+                h[t] = (std::abs (x) < 1e-12 ? 1.0 : std::sin (juce::MathConstants<double>::pi * x) / (juce::MathConstants<double>::pi * x))
+                       * i0 (9.0 * std::sqrt (std::max (0.0, 1.0 - u * u))) / i0 (9.0);
+                sum += h[t];
+            }
+            float a = 0;
+            for (int t = 0; t < 2 * H; ++t) { taps[ph - 1][t] = (float) (h[t] / sum); a += std::abs (taps[ph - 1][t]); }
+            sumAbs = std::max (sumAbs, a);
         }
-    };
-    run (twoHandChord(), pk.chord, nullptr);
-    run (middleCluster(), pk.cluster, nullptr);
-    run (pedalArpeggio(), pk.arpeggio, nullptr);
-    run (singleNote(), pk.single, rmsDb);
-    return pk;
+    }
+    float peak (const std::vector<float>& x, size_t from = 0, size_t to = SIZE_MAX) const
+    {
+        to = std::min (to, x.size());
+        float pk = 0;
+        for (size_t i = from; i < to; ++i) pk = std::max (pk, std::abs (x[i]));
+        constexpr size_t B = 32;
+        std::vector<float> bm ((x.size() + B - 1) / B, 0.0f);
+        for (size_t i = 0; i < x.size(); ++i) bm[i / B] = std::max (bm[i / B], std::abs (x[i]));
+        for (size_t i = from; i + 1 < to; ++i)
+        {
+            const size_t lo = i >= (size_t) H ? i - H + 1 : 0, hi = std::min (x.size() - 1, i + H);
+            float local = 0;
+            for (size_t b = lo / B; b <= hi / B; ++b) local = std::max (local, bm[b]);
+            if (local * sumAbs <= pk) continue;   // no point between i and i + 1 can beat the peak found so far
+            for (int ph = 0; ph < 3; ++ph)
+            {
+                float v = 0;
+                for (int t = 0; t < 2 * H; ++t)
+                {
+                    const auto k = (long long) i - H + 1 + t;
+                    if (k >= 0 && k < (long long) x.size()) v += taps[ph][t] * x[(size_t) k];
+                }
+                pk = std::max (pk, std::abs (v));
+            }
+        }
+        return pk;
+    }
+    float peak (const Stereo& s, size_t from = 0, size_t to = SIZE_MAX) const { return std::max (peak (s.l, from, to), peak (s.r, from, to)); }
+};
+const TruePeakMeter& truePeakMeter() { static TruePeakMeter m; return m; }
+
+void fft (std::vector<std::complex<double>>& a)
+{
+    const size_t n = a.size();
+    for (size_t i = 1, j = 0; i < n; ++i)
+    {
+        size_t bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) std::swap (a[i], a[j]);
+    }
+    for (size_t len = 2; len <= n; len <<= 1)
+    {
+        const double ang = -2.0 * juce::MathConstants<double>::pi / (double) len;
+        const std::complex<double> wl (std::cos (ang), std::sin (ang));
+        for (size_t i = 0; i < n; i += len)
+        {
+            std::complex<double> w (1.0);
+            for (size_t k = 0; k < len / 2; ++k, w *= wl)
+            {
+                const auto u = a[i + k], v = a[i + k + len / 2] * w;
+                a[i + k] = u + v; a[i + k + len / 2] = u - v;
+            }
+        }
+    }
 }
 
-// One processor on the instrument preset of 'id' (default parameters, its light effects): effects switched off before
-// any audio (bit-exact dry), the dry scenarios, then the effects back to the preset's values and the same scenarios.
-InstrumentLevels measureInstrument (const juce::String& id)
+// THD+N of a sine of known frequency over [from, to): least-squares fit of sin, cos and DC, residual / fit (dB).
+double thdN (const std::vector<float>& x, size_t from, size_t to, double hz, double sr)
 {
-    InstrumentLevels L;
-    L.id = id;
-    SwellKeysProcessor p;
-    p.setNonRealtime (true);   // offline: a streamed sample never fades out on late disk data
-    p.setPlayConfigDetails (0, 2, kSr, 512);
-    p.prepareToPlay (kSr, 512);
-    waitUntil ([&] { return p.getLibrary().hasScanned(); }, 60000);
-    p.loadPreset ("inst:" + id, false);
-    if (! waitUntil ([&] { return ! p.isLoading() && p.getLoadedInstrumentId() == id; }, 120000)) { L.error = "not loaded"; return L; }
-    if (auto inst = p.getLoadedInstrument()) { L.levelGainDb = inst->levelGainDb; L.loudnessDb = inst->loudnessDb; L.estimatedPeakDb = inst->loudPlayingPeakDb; L.headroomCutDb = inst->headroomCutDb;
-        const auto t0 = juce::Time::getMillisecondCounterHiRes();
-        const float again = estimateLoudPlayingPeakDb (*inst) + inst->levelGainDb;
-        L.estimateMs = juce::Time::getMillisecondCounterHiRes() - t0;
-        if (std::abs (again - L.estimatedPeakDb) > 0.001f) L.error = "estimate not reproducible";
-        auto exact = [&] (const Events& ev)   // the note-ons of a scenario as one estimator gesture, held over the window
+    double ss = 0, cc = 0, sc = 0, xs = 0, xc = 0;
+    for (size_t i = from; i < to; ++i)
+    {
+        const double ph = juce::MathConstants<double>::twoPi * hz * (double) i / sr, s = std::sin (ph), c = std::cos (ph);
+        ss += s * s; cc += c * c; sc += s * c; xs += x[i] * s; xc += x[i] * c;
+    }
+    const double det = ss * cc - sc * sc, a = (xs * cc - xc * sc) / det, b = (xc * ss - xs * sc) / det;
+    double e = 0, f = 0;
+    for (size_t i = from; i < to; ++i)
+    {
+        const double ph = juce::MathConstants<double>::twoPi * hz * (double) i / sr, fit = a * std::sin (ph) + b * std::cos (ph);
+        e += (x[i] - fit) * (x[i] - fit); f += fit * fit;
+    }
+    return 10.0 * std::log10 (e / f + 1e-30);
+}
+
+//==============================================================================
+void testOutputLimiter()
+{
+    section ("Output look-ahead limiter");
+    using fx::OutputLimiter;
+    const float ceiling = juce::Decibels::decibelsToGain (OutputLimiter::kCeilingDb);
+    juce::Random rnd (11);
+    const int n = 4 * kSr;
+    const auto& tp = truePeakMeter();
+
+    // Latency: 1.5 ms at most at every common rate, reported by the processor to the host.
+    {
+        bool ok = true;
+        juce::String detail;
+        for (double rate : { 22050.0, 44100.0, 48000.0, 88200.0, 96000.0, 176400.0, 192000.0 })
         {
-            LoudGesture g;
-            g.length = 3 * kSr;
-            for (auto& [t, m] : ev) if (m.isNoteOn()) g.notes.push_back ({ m.getNoteNumber(), t });
-            return estimateGesturePeakDb (*inst, { g }) + inst->levelGainDb;
+            OutputLimiter lim; lim.prepare (rate);
+            const int l = lim.getLatencySamples();
+            ok &= l == OutputLimiter::latencyFor (rate) && l > OutputLimiter::kInterpHalf && l * 1000.0 / rate <= OutputLimiter::kMaxLatencyMs + 1e-9;
+            detail << juce::String (rate / 1000.0, 1) << " kHz " << l << "  ";
+        }
+        check (ok, "latency: 1.5 ms at most (look-ahead + interpolation)", detail.trim());
+        SwellKeysProcessor p;
+        bool reported = true;
+        juce::String rd;
+        for (double rate : { 44100.0, 48000.0, 96000.0 })
+        {
+            p.setPlayConfigDetails (0, 2, rate, 256);
+            p.prepareToPlay (rate, 256);
+            reported &= p.getLatencySamples() == OutputLimiter::latencyFor (rate);
+            rd << p.getLatencySamples() << " at " << juce::String (rate / 1000.0, 1) << " kHz  ";
+            p.releaseResources();
+        }
+        check (reported, "processor reports the limiter latency to the host (setLatencySamples) at every rate", rd.trim());
+        // An impulse below the ceiling comes out exactly 'latency' samples later, unchanged.
+        OutputLimiter lim; lim.prepare (kSr);
+        std::vector<float> l (1000, 0.0f), r (1000, 0.0f);
+        l[100] = 0.5f; r[100] = -0.25f;
+        lim.process (l.data(), r.data(), 1000);
+        const int lat = lim.getLatencySamples();
+        int nonZero = 0; for (auto v : l) nonZero += v != 0.0f;
+        check (same (l[(size_t) (100 + lat)], 0.5f) && same (r[(size_t) (100 + lat)], -0.25f) && nonZero == 1, "an impulse below the ceiling comes out 'latency' samples later, unchanged",
+               juce::String (lat) + " samples at 48 kHz (" + juce::String (lat / 48.0, 2) + " ms)");
+    }
+
+    // Below the ceiling: bit-exact delay, whatever the block size (multi-sine peaking at -1.1 dBFS whose true peak is
+    // the sample peak; white noise at -10 dBFS).
+    {
+        Stereo in ((size_t) n);
+        float pk = 0;
+        for (int i = 0; i < n; ++i)
+        {
+            const double t = (double) i / kSr;
+            in.l[(size_t) i] = (float) (0.5 * std::sin (2 * juce::MathConstants<double>::pi * 110 * t) + 0.3 * std::sin (2 * juce::MathConstants<double>::pi * 331 * t + 1) + 0.2 * std::sin (2 * juce::MathConstants<double>::pi * 997 * t));
+            in.r[(size_t) i] = i < n / 2 ? in.l[(size_t) i] * -0.9f : juce::Decibels::decibelsToGain (-10.0f) * (rnd.nextFloat() * 2 - 1);
+            pk = std::max (pk, std::abs (in.l[(size_t) i]));
+        }
+        const float scale = juce::Decibels::decibelsToGain (-1.1f) / pk;
+        for (int i = 0; i < n; ++i) { in.l[(size_t) i] *= scale; if (i < n / 2) in.r[(size_t) i] *= scale; }
+        auto out = in;
+        OutputLimiter lim; lim.prepare (kSr);
+        int limited = 0;
+        for (int pos = 0; pos < n;)
+        {
+            const int b = juce::jmin (n - pos, 1 + rnd.nextInt (1024));
+            limited += lim.process (out.l.data() + pos, out.r.data() + pos, b);
+            pos += b;
+        }
+        const int lat = lim.getLatencySamples();
+        const bool exact = std::equal (in.l.begin(), in.l.end() - lat, out.l.begin() + lat) && std::equal (in.r.begin(), in.r.end() - lat, out.r.begin() + lat);
+        check (limited == 0 && exact && tp.peak (in) < ceiling, "below the ceiling: bit-exact delay (random block sizes, never multiplies)",
+               "input " + juce::String (db (peakOf (in)), 2) + " dBFS, true peak " + juce::String (db (tp.peak (in)), 2) + " dBTP");
+    }
+
+    // True peak: a sine at fs/4 sampled 45 degrees off its crests has samples 3 dB below its true peak. Sample peak
+    // -1.5 dBFS (below the ceiling), true peak +1.5 dBTP: a sample-peak limiter would not act; this one must.
+    {
+        std::vector<float> m ((size_t) kSr);
+        const float a = juce::Decibels::decibelsToGain (1.5f);
+        for (int i = 0; i < kSr; ++i) m[(size_t) i] = a * (float) std::sin (juce::MathConstants<double>::halfPi * i + juce::MathConstants<double>::pi / 4);
+        float sp = 0; for (auto v : m) sp = std::max (sp, std::abs (v));
+        const float inTp = tp.peak (m, 1000, m.size() - 1000);
+        OutputLimiter lim; lim.prepare (kSr);
+        lim.process (m.data(), nullptr, (int) m.size());
+        const float outTp = tp.peak (m, 2000, m.size() - 1000);
+        check (db (sp) < OutputLimiter::kCeilingDb && db (inTp) > 1.0f && db (outTp) <= -0.5f,
+               "inter-sample peaks: fs/4 sine with samples below the ceiling but a true peak above it is limited (true peak <= -0.5 dBTP)",
+               "in: sample " + juce::String (db (sp), 2) + " dBFS, true " + juce::String (db (inTp), 2) + " dBTP -> out true " + juce::String (db (outTp), 2) + " dBTP");
+    }
+
+    // Overs: sines, noise bursts and clicks up to +12 dBFS, random block sizes: no output sample above the ceiling,
+    // both channels share the gain, the rounding guard (float product) almost never needed. True peak <= -0.5 dBTP
+    // once the signal is band-limited to 18 kHz (any recorded instrument); with full-band white noise and one-sample
+    // clicks (energy up to Nyquist, where a 16-tap interpolator under-reads), reported and held below 0 dBTP.
+    for (bool fullBand : { false, true })
+    {
+        Stereo in ((size_t) n);
+        for (int i = 0; i < n; ++i)
+        {
+            const double t = (double) i / kSr;
+            const float env = (float) juce::Decibels::decibelsToGain (12.0 * std::abs (std::sin (0.7 * t)) - 6.0);
+            const float burst = (i / 2400) % 7 == 3 ? (rnd.nextFloat() * 2 - 1) : 0.0f;
+            const float click = i % 9601 == 0 ? 4.0f : 0.0f;
+            in.l[(size_t) i] = env * (0.6f * (float) std::sin (2 * juce::MathConstants<double>::pi * 220 * t) + 0.4f * burst) + click;
+            in.r[(size_t) i] = env * (0.6f * (float) std::sin (2 * juce::MathConstants<double>::pi * 3520 * t + 0.4) + 0.4f * burst) - click;
+        }
+        if (! fullBand)   // 18 kHz low-pass (127-tap Blackman-windowed sinc)
+        {
+            constexpr int K = 63;
+            std::vector<float> h (2 * K + 1);
+            for (int k = -K; k <= K; ++k)
+            {
+                const double x = 2.0 * 18000.0 / kSr * k, w = 0.42 + 0.5 * std::cos (juce::MathConstants<double>::pi * k / K) + 0.08 * std::cos (2 * juce::MathConstants<double>::pi * k / K);
+                h[(size_t) (k + K)] = (float) (2.0 * 18000.0 / kSr * (k == 0 ? 1.0 : std::sin (juce::MathConstants<double>::pi * x) / (juce::MathConstants<double>::pi * x)) * w);
+            }
+            for (auto* ch : { &in.l, &in.r })
+            {
+                const auto src = *ch;
+                for (int i = 0; i < n; ++i)
+                {
+                    double acc = 0;
+                    for (int k = -K; k <= K; ++k) if (i - k >= 0 && i - k < n) acc += h[(size_t) (k + K)] * src[(size_t) (i - k)];
+                    (*ch)[(size_t) i] = (float) acc;
+                }
+            }
+        }
+        auto out = in;
+        OutputLimiter lim; lim.prepare (kSr);
+        for (int pos = 0; pos < n;)
+        {
+            const int b = juce::jmin (n - pos, 1 + rnd.nextInt (700));
+            lim.process (out.l.data() + pos, out.r.data() + pos, b);
+            pos += b;
+        }
+        const int lat = lim.getLatencySamples();
+        bool linked = true;
+        for (int i = 0; i + lat < n; ++i)
+            if (std::abs (in.l[(size_t) i]) > 0.05f && std::abs (in.r[(size_t) i]) > 0.05f)
+                linked &= std::abs (out.l[(size_t) (i + lat)] / in.l[(size_t) i] - out.r[(size_t) (i + lat)] / in.r[(size_t) i]) < 1.0e-4f;
+        const float outTp = tp.peak (out);
+        const float tpLimit = fullBand ? 0.0f : -0.5f;
+        check (peakOf (out) <= ceiling && db (outTp) <= tpLimit && peakOf (in) > 3.0f,
+               juce::String (fullBand ? "full-band" : "18 kHz band-limited") + " overs up to +12 dBFS (sines, noise bursts, clicks): no sample above -1 dBFS, true peak <= "
+                   + juce::String (tpLimit, 1) + " dBTP",
+               "in " + juce::String (db (peakOf (in)), 1) + " dBFS, true " + juce::String (db (tp.peak (in)), 1) + " dBTP -> out sample " + juce::String (db (peakOf (out)), 3)
+                   + " dBFS, true " + juce::String (db (outTp), 2) + " dBTP; rounding guard " + juce::String (lim.getGuardedSamples()) + " of " + juce::String (2 * n) + " samples");
+        check (linked, "both channels share the gain (the stereo image does not move)");
+        check (lim.getGuardedSamples() * 10000 < 2 * (juce::int64) n, "the guard only catches float rounding (fewer than 1 sample in 10 000)",
+               juce::String (lim.getGuardedSamples()) + " samples");
+    }
+
+    // Smooth attack (look-ahead): a step to +6 dB above the ceiling. The gain starts falling before the over and
+    // changes by at most 1 / window of the reduction per sample; no sample above the ceiling.
+    {
+        std::vector<float> m ((size_t) kSr, 0.0f), gains;
+        for (int i = 0; i < kSr; ++i) m[(size_t) i] = (i < 10000 ? 0.3f : 2.0f * ceiling) * (float) std::sin (2 * juce::MathConstants<double>::pi * 80 * i / kSr);
+        const auto in = m;
+        OutputLimiter lim; lim.prepare (kSr);
+        for (int i = 0; i < kSr; ++i) { lim.process (&m[(size_t) i], nullptr, 1); gains.push_back (lim.getGain()); }
+        const int lat = lim.getLatencySamples();
+        int firstReduced = -1;
+        for (int i = 0; i < kSr && firstReduced < 0; ++i) if (gains[(size_t) i] < 1.0f) firstReduced = i - lat;   // in input time
+        float maxStep = 0;
+        for (size_t i = 1; i < gains.size(); ++i) maxStep = std::max (maxStep, std::abs (gains[i] - gains[i - 1]));
+        int firstOver = 10000; while (std::abs (in[(size_t) firstOver]) <= ceiling) ++firstOver;
+        float sp = 0; for (auto v : m) sp = std::max (sp, std::abs (v));
+        check (firstReduced >= 0 && firstReduced < firstOver && maxStep <= 0.5f / (float) (lat - OutputLimiter::kInterpHalf + 1) + 1e-4f && sp <= ceiling,
+               "look-ahead attack: the gain ramps down before the first over, no step, no sample above the ceiling",
+               "ramp starts " + juce::String (firstOver - firstReduced) + " samples before the over; largest gain step " + juce::String (maxStep, 5) + " per sample");
+    }
+
+    // Program-dependent release: after a 5 ms transient 6 dB over, the gain is back within 0.1 dB in well under
+    // 300 ms; after 1.5 s of sustained over, it recovers slowly (no pumping), still reduced 300 ms later.
+    {
+        auto recovery = [&] (int overSamples, float& reducedAt300)
+        {
+            std::vector<float> m ((size_t) (5 * kSr), 0.0f);
+            for (int i = 0; i < (int) m.size(); ++i)
+                m[(size_t) i] = (i >= 1000 && i < 1000 + overSamples ? 2.0f * ceiling : 0.1f) * (float) std::sin (2 * juce::MathConstants<double>::pi * 200 * i / kSr);
+            OutputLimiter lim; lim.prepare (kSr);
+            const int lat = lim.getLatencySamples();
+            int back = -1;
+            for (int i = 0; i < (int) m.size(); ++i)
+            {
+                lim.process (&m[(size_t) i], nullptr, 1);
+                const int t = i - lat - (1000 + overSamples);   // input time after the end of the over
+                if (t == (int) (0.3 * kSr)) reducedAt300 = -db (lim.getGain());
+                if (t > 0 && back < 0 && lim.getGain() > juce::Decibels::decibelsToGain (-0.1f)) back = t;
+            }
+            return back;
         };
-        L.estChord = exact (twoHandChord());
-        L.estCluster = exact (middleCluster());
+        float r1 = 0, r2 = 0;
+        const int shortBack = recovery (240, r1), longBack = recovery (int (1.5 * kSr), r2);
+        check (shortBack > 0 && shortBack < (int) (0.3 * kSr) && longBack > shortBack * 2 && r2 > 0.3f,
+               "program-dependent release: fast after a transient, slow after a sustained over",
+               "back within 0.1 dB " + juce::String (shortBack / 48.0, 0) + " ms after a 5 ms over, " + juce::String (longBack / 48.0, 0)
+                   + " ms after 1.5 s (still " + juce::String (r2, 2) + " dB down at 300 ms)");
     }
-    const float revOn = param (p, params::id::revOn), dlyOn = param (p, params::id::dlyOn);
-    if (revOn < 0.5f && dlyOn < 0.5f) L.error = "the instrument preset has no effect on";
-    setParam (p, params::id::revOn, 0.0f);
-    setParam (p, params::id::dlyOn, 0.0f);
-    renderProc (p, {}, 512);   // the audio thread takes the instrument
-    L.dry = playScenarios (p, &L.attackRmsDb);
-    setParam (p, params::id::revOn, revOn);
-    setParam (p, params::id::dlyOn, dlyOn);
-    renderProc (p, {}, kSr / 2);   // the effects wake up (20 ms fade-in)
-    L.fx = playScenarios (p, nullptr);
-    L.limitedSamples = p.getLimitedSampleCount();
 
-    // Dry, limiter off (raw instrument level): the gestures outside the estimate, then the estimated ones at several
-    // host rates (the estimator always renders at 48 kHz with linear interpolation).
-    setParam (p, params::id::revOn, 0.0f);
-    setParam (p, params::id::dlyOn, 0.0f);
-    p.setOutputLimiterEnabled (false);
-    renderProc (p, {}, kSr / 2);
-    auto rawPeak = [&] (const Events& ev, double rate)
+    // Distortion: THD+N of sines held 3 dB over the ceiling (steady state, slow release charged) and of the same
+    // sines below it (the meter's own floor).
     {
-        auto events = ev;
-        const int window = (int) (3 * rate);
-        events.push_back ({ window, juce::MidiMessage::allSoundOff (1) });
-        const auto out = renderProc (p, events, window + (int) rate);
-        return allFinite (out) ? peakOf (out, 0, (size_t) window) : 1.0e9f;
-    };
-    L.glissando = rawPeak (glissando(), kSr);
-    L.cluster12 = rawPeak (twelveKeyCluster(), kSr);
-    for (double rate : { 48000.0, 44100.0, 96000.0 })
-    {
-        p.releaseResources();
-        p.setPlayConfigDetails (0, 2, rate, 512);
-        p.prepareToPlay (rate, 512);
-        renderProc (p, {}, 512);
-        L.rates.push_back ({ rate, rawPeak (atRate (twoHandChord(), rate), rate), rawPeak (atRate (middleCluster(), rate), rate) });
+        juce::String detail;
+        double worst = -200;
+        for (double hz : { 50.0, 200.0, 1000.0, 5000.0 })
+        {
+            std::vector<float> m ((size_t) (3 * kSr));
+            for (int i = 0; i < (int) m.size(); ++i) m[(size_t) i] = juce::Decibels::decibelsToGain (OutputLimiter::kCeilingDb + 3.0f) * (float) std::sin (2 * juce::MathConstants<double>::pi * hz * i / kSr);
+            OutputLimiter lim; lim.prepare (kSr);
+            lim.process (m.data(), nullptr, (int) m.size());
+            const double d = thdN (m, (size_t) (1.5 * kSr), (size_t) (2.5 * kSr), hz, kSr);
+            worst = std::max (worst, d);
+            detail << juce::String (hz, 0) << " Hz " << juce::String (d, 1) << " dB (GR " << juce::String (-db (lim.getGain()), 1) << ")  ";
+        }
+        std::cout << "    THD+N, sine 3 dB over the ceiling, steady: " << detail << "\n";
+        check (worst < -80.0, "distortion: sines held 3 dB over the ceiling: THD+N below -80 dB at 50 Hz .. 5 kHz (the 20 ms hold keeps the gain still)", detail.trim());
     }
-    p.releaseResources();
-    p.setPlayConfigDetails (0, 2, kSr, 512);
-    p.prepareToPlay (kSr, 512);
-    p.setOutputLimiterEnabled (true);
-    setParam (p, params::id::revOn, revOn);
-    setParam (p, params::id::dlyOn, dlyOn);
-    renderProc (p, {}, kSr / 2);
 
-    // Extreme case for the safety limiter: 20 notes fortissimo, master volume at its maximum (+6 dB).
-    setParam (p, params::id::masterVolume, 6.0f);
-    renderProc (p, {}, kSr / 2);   // master volume ramp
-    const auto limited = renderProc (p, twentyNotes(), 7 * kSr);
-    p.setOutputLimiterEnabled (false);
-    const auto open = renderProc (p, twentyNotes(), 7 * kSr);
-    p.setOutputLimiterEnabled (true);
-    L.extremeLimited = allFinite (limited) ? peakOf (limited) : 1.0e9f;
-    L.extremeOpen = allFinite (open) ? peakOf (open) : 1.0e9f;
-    return L;
+    // Mono, non-finite input, reset, bypass (same delay, no gain).
+    {
+        std::vector<float> m (1000, 0.0f);
+        m[100] = 3.0f;
+        OutputLimiter lim; lim.prepare (kSr);
+        lim.process (m.data(), nullptr, 1000);
+        float sp = 0; for (auto v : m) sp = std::max (sp, std::abs (v));
+        check (sp <= ceiling && sp > 0.5f * ceiling, "mono: a +9.5 dBFS click is held at or below the ceiling");
+        std::vector<float> l (2048, 0.1f), r (2048, 0.1f);
+        l[10] = std::numeric_limits<float>::infinity(); r[20] = std::numeric_limits<float>::quiet_NaN();
+        lim.reset();
+        lim.process (l.data(), r.data(), 2048);
+        lim.reset();
+        std::vector<float> l2 (2048, 0.1f), r2 (2048, 0.1f);
+        lim.process (l2.data(), r2.data(), 2048);
+        check (same (l2[2000], 0.1f) && same (lim.getGain(), 1.0f), "non-finite input: after the reset the processor does, unity gain again (no stuck state)");
+        std::vector<float> b (1000, 0.0f);
+        b[100] = 3.0f;
+        lim.reset();
+        lim.process (b.data(), nullptr, 1000, false);
+        check (same (b[(size_t) (100 + lim.getLatencySamples())], 3.0f), "inactive (tests only): same delay, no gain change");
+        check (standaloneLimiterPeak (8.0f) <= ceiling, "OutputLimiter.h compiles on its own (first include of its translation unit)");
+    }
+
+    // CPU: the limiter alone on a loud stereo signal (detection runs on every sample near the ceiling).
+    {
+        Stereo in ((size_t) n);
+        for (int i = 0; i < n; ++i) { in.l[(size_t) i] = 1.5f * (rnd.nextFloat() * 2 - 1); in.r[(size_t) i] = 1.5f * (rnd.nextFloat() * 2 - 1); }
+        OutputLimiter lim; lim.prepare (kSr);
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        for (int pos = 0; pos + 512 <= n; pos += 512) lim.process (in.l.data() + pos, in.r.data() + pos, 512);
+        const double us = (juce::Time::getMillisecondCounterHiRes() - t0) * 1000.0 / (n / 512);
+        check (us < 100.0, "CPU: a 512-sample stereo block limited all the time", juce::String (us, 1) + " us per block (" + juce::String (us / 10667.0 * 100.0, 2) + " % of real time at 48 kHz)");
+    }
 }
 
 //==============================================================================
@@ -407,8 +616,9 @@ void testEstimatorSynthetic()
     auto mallet = makeInstrument (true, now);
     const float c1 = renderPeak (*mallet, cluster), c2 = renderPeak (*mallet, chord), c3 = renderPeak (*mallet, { 36, 40, 43, 48, 52, 55, 60, 64, 67, 72, 76, 79, 84, 88, 91, 96 }, 2400, true, 3.0);
     const float worst = std::max ({ c1, c2, c3 });
-    check (worst < juce::Decibels::decibelsToGain (-1.5f) && std::abs (mallet->loudPlayingPeakDb - now.maxLoudPlayingPeakDb) < 0.01f,
-           "impulsive instrument, new calibration: cluster / chord / pedalled arpeggio no longer clip",
+    check (worst < juce::Decibels::decibelsToGain (now.maxLoudPlayingPeakDb + 0.5f) && std::abs (mallet->loudPlayingPeakDb - now.maxLoudPlayingPeakDb) < 0.01f,
+           "impulsive instrument, new calibration: cluster / chord / pedalled arpeggio at most the estimate cap ("
+               + juce::String (now.maxLoudPlayingPeakDb, 1) + " dBFS before the limiter)",
            "cluster " + juce::String (db (c1), 1) + ", chord " + juce::String (db (c2), 1) + ", arpeggio " + juce::String (db (c3), 1) + " dBFS; gain "
                + juce::String (oldMallet->levelGainDb, 1) + " -> " + juce::String (mallet->levelGainDb, 1) + " dB");
 
@@ -477,117 +687,299 @@ void testEstimatorStreamed()
 }
 
 //==============================================================================
-void testOutputLimiter()
-{
-    section ("Output safety limiter");
-    using fx::OutputLimiter;
-    const float ceiling = juce::Decibels::decibelsToGain (OutputLimiter::kCeilingDb);
-    juce::Random rnd (11);
-    const int n = 4 * kSr;
+// Real library through the processor with the current defaults (each instrument's preset: reverb and delay on).
+// Two processors play exactly the same events: A with the output limiter, B without (same latency, no gain), so B
+// is the signal entering the limiter and A what leaves the plug-in.
+// Largest difference of matched loudness between two instruments of the library (headroom cap included).
+constexpr float kMaxLoudnessSpreadDb = 8.0f;
 
-    // Below the ceiling: bit-exact, whatever the block size (noise peaking at -0.31 dBFS, and quiet passages).
+enum Gesture { gChord, gCluster, gArpeggio, gChord100, gGlissando, gSingle, kGestures };
+const char* const gestureNames[kGestures] = { "(a) 10-note chord vel 127", "(b) 10-key cluster vel 127", "(c) pedalled 16-note arpeggio vel 127",
+                                              "(d) 10-note chord vel 100", "(e) 20-note glissando vel 127", "single C4 vel 127" };
+
+Events withVelocity (Events ev, int velocity)
+{
+    for (auto& [t, m] : ev) if (m.isNoteOn()) m = juce::MidiMessage::noteOn (m.getChannel(), m.getNoteNumber(), (juce::uint8) velocity);
+    return ev;
+}
+
+Events gestureEvents (int g)
+{
+    switch (g)
     {
-        Stereo in ((size_t) n);
-        const float amp = juce::Decibels::decibelsToGain (-0.31f);
-        for (int i = 0; i < n; ++i) { in.l[(size_t) i] = amp * (rnd.nextFloat() * 2 - 1); in.r[(size_t) i] = amp * (rnd.nextFloat() * 2 - 1); }
-        in.l[1000] = amp; in.r[2000] = -amp;
-        auto out = in;
-        OutputLimiter lim; lim.prepare (kSr);
-        int limited = 0;
-        for (int pos = 0; pos < n;)
-        {
-            const int b = juce::jmin (n - pos, 1 + rnd.nextInt (1024));
-            limited += lim.process (out.l.data() + pos, out.r.data() + pos, b);
-            pos += b;
-        }
-        check (limited == 0 && out.l == in.l && out.r == in.r, "below the ceiling: bit-exact (random block sizes)");
+        case gChord:     return twoHandChord();
+        case gCluster:   return middleCluster();
+        case gArpeggio:  return pedalArpeggio();
+        case gChord100:  return withVelocity (twoHandChord(), 100);
+        case gGlissando: return glissando();
+        default:         return singleNote();
     }
-    // Extreme: a sine at +8 dBFS for 1 s, then -10 dBFS: never above the ceiling, smooth release, then bit-exact again.
+}
+
+struct GestureResult
+{
+    float inPeak = 0, inTp = 0;     // entering the limiter (B): sample peak, true peak (linear)
+    float outPeak = 0, outTp = 0;   // leaving the plug-in (A)
+    float grDb = 0;                 // deepest gain reduction (dB, >= 0)
+    double grMs = 0;                // time with the gain below unity (until exactly back to unity)
+    double gr01Ms = 0;              // time with more than 0.1 dB of reduction (from the limited / unlimited ratio)
+};
+
+struct Distortion
+{
+    int gesture = -1;
+    float grDb = 0;
+    double residualDb = 0, residualLimitedDb = 0;  // A - k B relative to A (k: energy match), whole window / where the gain is reduced
+    double bandRiseDb = -200, bandDropDb = 0;      // largest rise / drop of an octave band of A vs B (bands within 60 dB of the loudest)
+    double addedDb = -200;                         // largest energy created in an octave band (A - B > 0), relative to the loudest band
+    double addedADb = -200;                        // the same, A-weighted (band and loudest band weighted at their centres)
+    juce::String bands;
+};
+
+struct InstrumentLevels
+{
+    juce::String id, error;
+    float levelGainDb = 0;
+    float loudnessDb = -150, estimatedPeakDb = -150;   // the loader's matched loudness and loud-playing peak estimate (before the limiter)
+    float headroomCutDb = 0;                          // what the loud-playing estimate took from the loudness match
+    double estimateMs = 0;                            // estimateLoudPlayingPeakDb on the loaded instrument
+    float singleRmsDb = -200;   // single C4 at velocity 127, 400 ms from its onset, as heard (effects on)
+    GestureResult g[kGestures];
+    Distortion distortion;
+    float extremeLimited = 0, extremeLimitedTp = 0, extremeOpen = 0, extremeGrDb = 0;   // 20 notes ff, master +6 dB, effects on
+    float glissandoDry = 0, cluster12Dry = 0;   // gestures outside the estimate, dry, entering the limiter (linear)
+    struct AtRate { double rate; float chord, cluster; };
+    std::vector<AtRate> rates;                  // estimated chord / cluster, dry, entering the limiter, at 48 / 44.1 / 96 kHz
+    float estChord = -150, estCluster = -150;   // the loader's estimate of those two exact gestures, after the level gain (dB)
+};
+
+Events twentyNotes()
+{
+    Events ev;
+    for (int k : { 36, 43, 48, 52, 55, 60, 62, 64, 65, 67, 69, 71, 72, 74, 76, 79, 81, 84, 88, 91 })
+        ev.push_back ({ 0, juce::MidiMessage::noteOn (1, k, (juce::uint8) 127) });
+    ev.push_back ({ (int) (1.5 * kSr), juce::MidiMessage::allNotesOff (1) });
+    ev.push_back ({ 3 * kSr, juce::MidiMessage::allSoundOff (1) });
+    return ev;
+}
+
+double energy (const Stereo& s, size_t from, size_t to)
+{
+    double e = 0;
+    for (size_t i = from; i < std::min (to, s.size()); ++i) e += (double) s.l[i] * s.l[i] + (double) s.r[i] * s.r[i];
+    return e;
+}
+
+// Limited (a) vs unlimited (b) render of the same gesture: residual after an energy-matched scale, and the octave
+// band spectra (Welch, 4096-point Hann) of a against b over the 2 s after the onset. A gain at or below unity can
+// only take energy away from a band; energy the limited render has in excess of the unlimited one in any band was
+// created by the gain modulation (sidebands, distortion).
+Distortion compareRenders (const Stereo& a, const Stereo& b, size_t onset, size_t reducedFrom, size_t reducedTo)
+{
+    Distortion d;
+    auto residual = [&] (size_t from, size_t to)
     {
-        Stereo in ((size_t) n);
-        for (int i = 0; i < n; ++i)
+        const double k = std::sqrt (energy (a, from, to) / std::max (1e-30, energy (b, from, to)));
+        double e = 0;
+        for (size_t i = from; i < std::min (to, a.size()); ++i)
         {
-            const float a = i < kSr ? juce::Decibels::decibelsToGain (8.0f) : juce::Decibels::decibelsToGain (-10.0f);
-            in.l[(size_t) i] = a * (float) std::sin (0.05 * i);
-            in.r[(size_t) i] = a * (float) std::sin (0.05 * i + 1.0);
+            const double dl = a.l[i] - k * b.l[i], dr = a.r[i] - k * b.r[i];
+            e += dl * dl + dr * dr;
         }
-        auto out = in;
-        OutputLimiter lim; lim.prepare (kSr);
-        std::vector<float> gains;
-        for (int pos = 0; pos < n; pos += 100)
+        return 10.0 * std::log10 (e / std::max (1e-30, energy (a, from, to)) + 1e-30);
+    };
+    d.residualDb = residual (onset, onset + (size_t) (3 * kSr));
+    d.residualLimitedDb = reducedTo > reducedFrom ? residual (reducedFrom, reducedTo) : -300.0;
+    const size_t from = onset, to = std::min (a.size(), onset + (size_t) (2 * kSr));
+    constexpr size_t N = 4096;
+    std::vector<double> pa (N / 2, 0.0), pb (N / 2, 0.0);
+    for (size_t start = from; start + N <= to; start += N / 2)
+        for (int c = 0; c < 2; ++c)
         {
-            lim.process (out.l.data() + pos, out.r.data() + pos, juce::jmin (100, n - pos));
-            gains.push_back (lim.getGain());
+            std::vector<std::complex<double>> fa (N), fb (N);
+            const auto& xa = c == 0 ? a.l : a.r;
+            const auto& xb = c == 0 ? b.l : b.r;
+            for (size_t i = 0; i < N; ++i)
+            {
+                const double w = 0.5 - 0.5 * std::cos (juce::MathConstants<double>::twoPi * (double) i / (double) N);
+                fa[i] = w * xa[start + i]; fb[i] = w * xb[start + i];
+            }
+            fft (fa); fft (fb);
+            for (size_t i = 0; i < N / 2; ++i) { pa[i] += std::norm (fa[i]); pb[i] += std::norm (fb[i]); }
         }
-        float maxRise = 0;   // release: largest gain increase per 100 samples
-        for (size_t i = 1; i < gains.size(); ++i) maxRise = std::max (maxRise, gains[i] - gains[i - 1]);
-        const float pk = peakOf (out);
-        const bool exactAgain = std::equal (out.l.begin() + 3 * kSr, out.l.end(), in.l.begin() + 3 * kSr) && std::equal (out.r.begin() + 3 * kSr, out.r.end(), in.r.begin() + 3 * kSr);
-        bool sameRatio = true;   // linked stereo: both channels get the same gain
-        for (int i = 0; i < kSr; ++i)
-            if (std::abs (in.l[(size_t) i]) > 0.1f && std::abs (in.r[(size_t) i]) > 0.1f)
-                sameRatio &= std::abs (out.l[(size_t) i] / in.l[(size_t) i] - out.r[(size_t) i] / in.r[(size_t) i]) < 1.0e-5f;
-        check (pk <= ceiling * (1.0f + 1.0e-6f) && peakOf (in) > 2.0f, "+8 dBFS sine: output never above the ceiling (-0.3 dBFS)",
-               "in " + juce::String (db (peakOf (in)), 1) + " dBFS -> out " + juce::String (db (pk), 2) + " dBFS");
-        check (sameRatio, "both channels share the gain (the stereo image does not move)");
-        check (maxRise < 0.02f && exactAgain && same (lim.getGain(), 1.0f), "smooth release back to unity, then bit-exact again",
-               "largest gain rise per 100 samples " + juce::String (maxRise, 4));
+    std::vector<std::pair<double, double>> bands;   // (a, b) energy per octave band, 31.25 Hz .. 16 kHz
+    // A-weighting at the octave centres (IEC 61672: 31.5 Hz .. 16 kHz), as power ratios.
+    const double aWeightDb[] = { -39.4, -26.2, -16.1, -8.6, -3.2, 0.0, 1.2, 1.0, -1.1, -6.6 };
+    double loudest = 0, loudestA = 0;
+    for (double fc = 31.25; fc <= 16000.0; fc *= 2.0)
+    {
+        double ea = 0, eb = 0;
+        for (size_t i = 1; i < N / 2; ++i)
+        {
+            const double f = (double) i * kSr / (double) N;
+            if (f >= fc / std::sqrt (2.0) && f < fc * std::sqrt (2.0)) { ea += pa[i]; eb += pb[i]; }
+        }
+        bands.push_back ({ ea, eb });
+        loudest = std::max (loudest, eb);
+        loudestA = std::max (loudestA, eb * std::pow (10.0, aWeightDb[bands.size() - 1] / 10.0));
     }
-    // Rounding: the gain applied must keep the rounded product at or below the ceiling. Computing it as 1 - (1 - c / a)
-    // overshot by an ulp or two (0.96605104 for a ceiling of 0.96605086), and a sample less than 0.0001 dB above
-    // the ceiling was not limited at all (its reduction snapped back to unity). Every float just above the ceiling,
-    // then random levels up to +24 dBFS, from an idle limiter and in the middle of a release.
+    double fc = 31.25;
+    size_t bi = 0;
+    for (auto [ea, eb] : bands)
     {
-        int over = 0, tested = 0;
-        float worstOut = 0.0f;
-        auto probe = [&] (OutputLimiter& lim, float a, float b)
+        const double wA = std::pow (10.0, aWeightDb[bi++] / 10.0);
+        if (eb > loudest * 1e-6 && eb > 0)
         {
-            float l = a, r = b;
-            lim.process (&l, &r, 1);
-            ++tested;
-            const float out = std::max (std::abs (l), std::abs (r));
-            worstOut = std::max (worstOut, out);
-            over += out > ceiling;
+            const double diff = 10.0 * std::log10 (ea / eb);
+            d.bandRiseDb = std::max (d.bandRiseDb, diff);
+            d.bandDropDb = std::min (d.bandDropDb, diff);
+            if (ea > eb)
+            {
+                d.addedDb = std::max (d.addedDb, 10.0 * std::log10 ((ea - eb) / loudest));
+                d.addedADb = std::max (d.addedADb, 10.0 * std::log10 ((ea - eb) * wA / loudestA));
+            }
+            d.bands << (fc < 1000 ? juce::String (fc, 0) : juce::String (fc / 1000.0, 0) + "k") << " " << (diff >= 0 ? "+" : "") << juce::String (diff, 2)
+                    << " (" << juce::String (10.0 * std::log10 (ea / loudest), 0) << ")  ";
+        }
+        fc *= 2.0;
+    }
+    return d;
+}
+
+bool loadInto (SwellKeysProcessor& p, const juce::String& id)
+{
+    p.setNonRealtime (true);   // offline: a streamed sample never fades out on late disk data
+    p.setPlayConfigDetails (0, 2, kSr, 512);
+    p.prepareToPlay (kSr, 512);
+    waitUntil ([&] { return p.getLibrary().hasScanned(); }, 60000);
+    p.loadPreset ("inst:" + id, false);
+    if (! waitUntil ([&] { return ! p.isLoading() && p.getLoadedInstrumentId() == id; }, 120000)) return false;
+    renderProc (p, {}, kSr / 2);   // the audio thread takes the instrument, the effects wake up (20 ms fade-in)
+    return true;
+}
+
+InstrumentLevels measureInstrument (const juce::String& id)
+{
+    InstrumentLevels L;
+    L.id = id;
+    SwellKeysProcessor a, b;   // a: as shipped; b: same, limiter inactive
+    b.setOutputLimiterEnabled (false);
+    if (! loadInto (a, id) || ! loadInto (b, id)) { L.error = "not loaded"; return L; }
+    if (auto inst = a.getLoadedInstrument())
+    {
+        L.levelGainDb = inst->levelGainDb; L.loudnessDb = inst->loudnessDb; L.estimatedPeakDb = inst->loudPlayingPeakDb; L.headroomCutDb = inst->headroomCutDb;
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        const float again = estimateLoudPlayingPeakDb (*inst) + inst->levelGainDb;
+        L.estimateMs = juce::Time::getMillisecondCounterHiRes() - t0;
+        if (std::abs (again - L.estimatedPeakDb) > 0.001f) L.error = "estimate not reproducible";
+        auto exact = [&] (const Events& ev)   // the note-ons of a scenario as one estimator gesture, held over the window
+        {
+            LoudGesture g;
+            g.length = 3 * kSr;
+            for (auto& [t, m] : ev) if (m.isNoteOn()) g.notes.push_back ({ m.getNoteNumber(), t });
+            return estimateGesturePeakDb (*inst, { g }) + inst->levelGainDb;
         };
-        float a = ceiling;
-        for (int k = 0; k < 2000; ++k)
-        {
-            a = std::nextafter (a, 2.0f);
-            OutputLimiter idle; idle.prepare (kSr);
-            probe (idle, a, -a * 0.5f);
-            OutputLimiter idleMono; idleMono.prepare (kSr);
-            float m = -a;
-            idleMono.process (&m, nullptr, 1);
-            ++tested;
-            over += std::abs (m) > ceiling;
-        }
-        juce::Random rr (5);
-        OutputLimiter running; running.prepare (kSr);
-        for (int k = 0; k < 200000; ++k)
-        {
-            OutputLimiter idle; idle.prepare (kSr);
-            const float v = ceiling * juce::Decibels::decibelsToGain (rr.nextFloat() * 24.3f);
-            probe (idle, v, rr.nextFloat() * v);
-            probe (running, rr.nextBool() ? v : -v, rr.nextFloat() * v);   // release in progress, new overs
-        }
-        check (over == 0, "rounding: no finite sample ends above the ceiling, even by one ulp",
-               juce::String (over) + " over of " + juce::String (tested) + "; highest output " + juce::String (worstOut, 8) + " for a ceiling of "
-                   + juce::String (ceiling, 8));
-        check (standaloneLimiterPeak (8.0f) <= ceiling, "OutputLimiter.h compiles on its own (first include of its translation unit)");
+        L.estChord = exact (twoHandChord());
+        L.estCluster = exact (middleCluster());
     }
-    // Zero latency, mono, non-finite input never sticks.
+    if (param (a, params::id::revOn) < 0.5f && param (a, params::id::dlyOn) < 0.5f) L.error = "the instrument preset has no effect on";
+
+    // The gestures, one after the other, each followed by silence for the voices and the effect tails to die away.
+    const auto& tp = truePeakMeter();
+    const int window = 3 * kSr, gap = 4 * kSr;
+    float deepest = 0;
+    for (int gi = 0; gi < kGestures; ++gi)
     {
-        std::vector<float> m (1000, 0.0f);
-        m[100] = 3.0f;
-        OutputLimiter lim; lim.prepare (kSr);
-        lim.process (m.data(), nullptr, 1000);
-        check (std::abs (m[100] - ceiling) < 1.0e-6f && m[99] == 0.0f, "mono, no latency: the over sample is held at the ceiling where it was");
-        std::vector<float> l (512, 0.1f), r (512, 0.1f);
-        l[10] = std::numeric_limits<float>::infinity(); r[20] = std::numeric_limits<float>::quiet_NaN();
-        lim.reset();
-        lim.process (l.data(), r.data(), 512);
-        check (same (lim.getGain(), 1.0f) && same (l[100], 0.1f), "non-finite input does not leave the gain stuck (the processor clears such blocks)");
+        auto events = gestureEvents (gi);
+        events.push_back ({ window, juce::MidiMessage::controllerEvent (1, 64, 0) });
+        events.push_back ({ window, juce::MidiMessage::allSoundOff (1) });
+        a.takeLimiterMaxReductionDb();
+        const auto limitedBefore = a.getLimitedSampleCount();
+        const auto outA = renderProc (a, events, window + gap), outB = renderProc (b, events, window + gap);
+        auto& r = L.g[gi];
+        size_t reducedFrom = 0, reducedTo = 0;
+        if (! allFinite (outA) || ! allFinite (outB)) { L.error = "non-finite output"; continue; }
+        const size_t end = (size_t) (window + a.getLatencySamples());
+        r.outPeak = peakOf (outA, 0, end); r.inPeak = peakOf (outB, 0, end);
+        r.outTp = tp.peak (outA, 0, end); r.inTp = tp.peak (outB, 0, end);
+        r.grDb = a.takeLimiterMaxReductionDb();
+        r.grMs = (double) (a.getLimitedSampleCount() - limitedBefore) * 1000.0 / kSr;
+        {
+            // Both channels share one gain: wherever the unlimited signal is clearly audible, |A| / |B| is that gain.
+            const float g01 = juce::Decibels::decibelsToGain (-0.1f);
+            int below = 0;
+            size_t firstBelow = 0, lastBelow = 0;
+            for (size_t i = 0; i < outA.size(); ++i)
+            {
+                const bool useL = std::abs (outB.l[i]) >= std::abs (outB.r[i]);
+                const float bv = useL ? outB.l[i] : outB.r[i], av = useL ? outA.l[i] : outA.r[i];
+                if (std::abs (bv) > 1.0e-3f && std::abs (av) < g01 * std::abs (bv))
+                {
+                    if (below++ == 0) firstBelow = i;
+                    lastBelow = i + 1;
+                }
+            }
+            r.gr01Ms = below * 1000.0 / kSr;
+            reducedFrom = firstBelow; reducedTo = lastBelow;
+        }
+        size_t onset = 0;
+        while (onset < outA.size() && std::abs (outA.l[onset]) + std::abs (outA.r[onset]) < 1.0e-6f) ++onset;
+        if (gi == gSingle)
+        {
+            const size_t n = (size_t) (0.4 * kSr);
+            L.singleRmsDb = (float) (10.0 * std::log10 (energy (outA, onset, onset + n) / (2.0 * (double) n) + 1e-30));
+        }
+        if (r.grDb > deepest)
+        {
+            deepest = r.grDb;
+            L.distortion = compareRenders (outA, outB, onset, reducedFrom, reducedTo);
+            L.distortion.gesture = gi;
+            L.distortion.grDb = r.grDb;
+        }
     }
+
+    // Dry, entering the limiter (b): the gestures outside the estimate, then the estimated ones at several host rates
+    // (the estimator always renders at 48 kHz with linear interpolation).
+    const float revOn = param (b, params::id::revOn), dlyOn = param (b, params::id::dlyOn);
+    setParam (b, params::id::revOn, 0.0f);
+    setParam (b, params::id::dlyOn, 0.0f);
+    renderProc (b, {}, kSr / 2);
+    auto rawPeak = [&] (const Events& ev, double rate)
+    {
+        auto events = ev;
+        const int w = (int) (3 * rate);
+        events.push_back ({ w, juce::MidiMessage::allSoundOff (1) });
+        const auto out = renderProc (b, events, w + (int) rate);
+        return allFinite (out) ? peakOf (out, 0, (size_t) w + (size_t) b.getLatencySamples()) : 1.0e9f;
+    };
+    L.glissandoDry = rawPeak (glissando(), kSr);
+    L.cluster12Dry = rawPeak (twelveKeyCluster(), kSr);
+    for (double rate : { 48000.0, 44100.0, 96000.0 })
+    {
+        b.releaseResources();
+        b.setPlayConfigDetails (0, 2, rate, 512);
+        b.prepareToPlay (rate, 512);
+        renderProc (b, {}, 512);
+        L.rates.push_back ({ rate, rawPeak (atRate (twoHandChord(), rate), rate), rawPeak (atRate (middleCluster(), rate), rate) });
+    }
+    b.releaseResources();
+    b.setPlayConfigDetails (0, 2, kSr, 512);
+    b.prepareToPlay (kSr, 512);
+    setParam (b, params::id::revOn, revOn);
+    setParam (b, params::id::dlyOn, dlyOn);
+
+    // Extreme case: 20 notes fortissimo, master volume at its maximum (+6 dB), effects on.
+    setParam (a, params::id::masterVolume, 6.0f);
+    setParam (b, params::id::masterVolume, 6.0f);
+    renderProc (a, {}, kSr / 2);   // master volume ramp
+    renderProc (b, {}, kSr / 2);
+    a.takeLimiterMaxReductionDb();
+    const auto limited = renderProc (a, twentyNotes(), 7 * kSr), open = renderProc (b, twentyNotes(), 7 * kSr);
+    L.extremeGrDb = a.takeLimiterMaxReductionDb();
+    L.extremeLimited = allFinite (limited) ? peakOf (limited) : 1.0e9f;
+    L.extremeLimitedTp = allFinite (limited) ? tp.peak (limited) : 1.0e9f;
+    L.extremeOpen = allFinite (open) ? peakOf (open) : 1.0e9f;
+    return L;
 }
 
 // With the default automatic streaming no instrument of a normal library streams, so the estimator's path that reads
@@ -629,87 +1021,160 @@ void testRealLibraryStreamedEstimate (const juce::StringArray& ids)
 
 void testRealLibrary (const juce::File& libraryRoot, bool quick)
 {
-    section ("Output level with the real library: loud chords, clusters and pedalled arpeggios (velocity 127)");
+    section ("Output level with the real library, current defaults (effects on): loudness, loud gestures, look-ahead limiter");
     paths::setLibraryRootOverride (libraryRoot);
     juce::StringArray ids;
+    LoadOptions opt;   // the options the library loads with (the defaults)
     {
         SwellKeysProcessor p;
         waitUntil ([&] { return p.getLibrary().hasScanned(); }, 60000);
+        opt = p.getLibrary().loadOptions();
         auto m = p.getLibrary().model();
         const int step = quick ? 6 : 1;   // quick: one instrument in six
         for (size_t i = 0; i < m->instruments.size(); i += (size_t) step) ids.add (m->instruments[i].id);
     }
     check (! ids.isEmpty(), "real library: instruments found", juce::String (ids.size()));
 
-    const float limit = juce::Decibels::decibelsToGain (-1.0f);
+    const float ceiling = juce::Decibels::decibelsToGain (fx::OutputLimiter::kCeilingDb);
+    const float sampleLimit = juce::Decibels::decibelsToGain (-1.0f), tpLimit = juce::Decibels::decibelsToGain (-0.5f);
     std::vector<InstrumentLevels> all;
-    juce::String table;
-    table << "    " << juce::String ("instrument").paddedRight (' ', 30) << "  gain   cut   RMS  loud   est |  dry: chord cluster arpeg single |  fx: chord cluster arpeg single\n";
+    juce::String levels, gestures;
+    levels << "    " << juce::String ("instrument").paddedRight (' ', 30) << "  gain   cut  loud   est  C4fx\n";
+    gestures << "    " << juce::String ("instrument").paddedRight (' ', 30)
+             << "  per gesture: in -> out sample peak / out true peak (dB), limiter GR dB / ms above 0.1 dB / ms until unity;  (a) chord 127 | (b) cluster 127 | (c) arpeggio 127 | (d) chord 100 | (e) glissando 127\n";
     for (auto& id : ids)
     {
         auto L = measureInstrument (id);
-        table << "    " << id.paddedRight (' ', 30) << dbs (L.levelGainDb) << dbs (L.headroomCutDb) << dbs (L.attackRmsDb) << dbs (L.loudnessDb) << dbs (L.estimatedPeakDb) << "  |    "
-              << dbs (db (L.dry.chord)) << dbs (db (L.dry.cluster), 8) << dbs (db (L.dry.arpeggio)) << dbs (db (L.dry.single), 7) << "  |    "
-              << dbs (db (L.fx.chord)) << dbs (db (L.fx.cluster), 8) << dbs (db (L.fx.arpeggio)) << dbs (db (L.fx.single), 7)
-              << (L.error.isNotEmpty() ? "   ERROR " + L.error : juce::String()) << "\n";
+        levels << "    " << id.paddedRight (' ', 30) << dbs (L.levelGainDb) << dbs (L.headroomCutDb) << dbs (L.loudnessDb) << dbs (L.estimatedPeakDb) << dbs (L.singleRmsDb)
+               << (L.error.isNotEmpty() ? "   ERROR " + L.error : juce::String()) << "\n";
+        gestures << "    " << id.paddedRight (' ', 30);
+        for (int gi = 0; gi < gSingle; ++gi)
+        {
+            const auto& r = L.g[gi];
+            gestures << " |" << dbs (db (r.inPeak), 5) << " ->" << dbs (db (r.outPeak), 5) << " /" << dbs (db (r.outTp), 5) << dbs (r.grDb, 5) << " /"
+                     << juce::String ((int) std::lround (r.gr01Ms)).paddedLeft (' ', 4) << " /" << juce::String ((int) std::lround (r.grMs)).paddedLeft (' ', 4);
+        }
+        if (L.distortion.gesture >= 0)
+            gestures << " | bands " << juce::String (L.distortion.bandRiseDb, 2) << " / " << juce::String (L.distortion.bandDropDb, 2) << " [" << L.distortion.bands.trim() << "]";
+        gestures << "\n";
         all.push_back (L);
     }
-    std::cout << table;
+    std::cout << levels << gestures;
     double slowest = 0, totalMs = 0;
     for (auto& L : all) { slowest = std::max (slowest, L.estimateMs); totalMs += L.estimateMs; }
     check (slowest < 250.0, "loud-playing estimate: cheap and reproducible at load time",
            "slowest " + juce::String (slowest, 1) + " ms, mean " + juce::String (totalMs / (double) juce::jmax (1, (int) all.size()), 1) + " ms per instrument");
 
-    int clipping = 0;
-    juce::String worstId;
-    float worst = 0;
+    // What leaves the plug-in: every gesture, every instrument.
+    float worstOut = 0, worstOutTp = 0;
+    juce::String worstOutId, worstTpId;
     for (auto& L : all)
     {
-        const float w = std::max (L.dry.worst(), L.fx.worst());
-        if (L.error.isNotEmpty() || w >= limit) ++clipping;
-        if (w > worst) { worst = w; worstId = L.id; }
-        check (L.error.isEmpty() && L.dry.worst() < limit && L.fx.worst() < limit,
-               "headroom: " + L.id + " - chord / cluster / pedalled arpeggio below -1 dBFS, dry and with its light effects",
-               L.error.isNotEmpty() ? L.error
-                                    : "dry " + juce::String (db (L.dry.chord), 1) + " / " + juce::String (db (L.dry.cluster), 1) + " / "
-                                          + juce::String (db (L.dry.arpeggio), 1) + " dBFS, effects " + juce::String (db (L.fx.chord), 1) + " / "
-                                          + juce::String (db (L.fx.cluster), 1) + " / " + juce::String (db (L.fx.arpeggio), 1) + " dBFS");
+        float pk = 0, t = 0;
+        for (int gi = 0; gi < kGestures; ++gi) { pk = std::max (pk, L.g[gi].outPeak); t = std::max (t, L.g[gi].outTp); }
+        if (pk > worstOut) { worstOut = pk; worstOutId = L.id; }
+        if (t > worstOutTp) { worstOutTp = t; worstTpId = L.id; }
+        check (L.error.isEmpty() && pk <= sampleLimit && t <= tpLimit,
+               "output: " + L.id + " - gestures (a)..(e) and a single note, effects on: sample peak <= -1 dBFS, true peak <= -0.5 dBTP",
+               L.error.isNotEmpty() ? L.error : "sample " + juce::String (db (pk), 2) + " dBFS, true " + juce::String (db (t), 2) + " dBTP");
     }
+    std::cout << "    loudest output: sample " << juce::String (db (worstOut), 2) << " dBFS (" << worstOutId << "), true peak "
+              << juce::String (db (worstOutTp), 2) << " dBTP (" << worstTpId << ")\n";
+
+    // The limiter's work per gesture: deepest reduction, how many instruments it touches, time in reduction.
+    float grMax[kGestures] {};
+    double msMax[kGestures] {}, ms01Max[kGestures] {};
+    int touched[kGestures] {};
+    juce::String grMaxId[kGestures];
+    for (auto& L : all)
+        for (int gi = 0; gi < kGestures; ++gi)
+        {
+            if (L.g[gi].grDb > grMax[gi]) { grMax[gi] = L.g[gi].grDb; grMaxId[gi] = L.id; }
+            msMax[gi] = std::max (msMax[gi], L.g[gi].grMs);
+            ms01Max[gi] = std::max (ms01Max[gi], L.g[gi].gr01Ms);
+            touched[gi] += L.g[gi].grDb > 0.0f;
+        }
+    auto grSummary = [&] (int gi)
     {
-        juce::int64 limited = 0;
-        float worstLimited = 0, quietestOpen = 1.0e9f, loudestOpen = 0;
-        int helped = 0;
+        return juce::String (gestureNames[gi]) + ": max " + juce::String (grMax[gi], 2) + " dB" + (grMaxId[gi].isNotEmpty() ? " (" + grMaxId[gi] + ")" : juce::String())
+               + ", " + juce::String (touched[gi]) + " of " + juce::String ((int) all.size()) + " instruments reduced; longest " + juce::String (ms01Max[gi], 0)
+               + " ms above 0.1 dB, " + juce::String (msMax[gi], 0) + " ms until back to unity";
+    };
+    for (int gi = 0; gi < kGestures; ++gi) std::cout << "    limiter, " << grSummary (gi) << "\n";
+    check (touched[gSingle] == 0, "limiter: never acts on a single note at velocity 127", grSummary (gSingle));
+    check (grMax[gChord100] <= 0.5f, "limiter: ten-note chord at velocity 100 (normal loud playing): 0.5 dB of reduction at most", grSummary (gChord100));
+    const float estimatedBound = opt.maxLoudPlayingPeakDb - fx::OutputLimiter::kCeilingDb + 1.0f;   // estimate cap + effects + inter-sample peaks
+    for (int gi : { gChord, gCluster, gArpeggio })
+        check (grMax[gi] <= estimatedBound, "limiter: " + juce::String (gestureNames[gi]) + ": " + juce::String (estimatedBound, 1) + " dB of reduction at most", grSummary (gi));
+    check (grMax[gGlissando] <= estimatedBound + 2.0f, "limiter: " + juce::String (gestureNames[gGlissando]) + " (outside the estimate): "
+           + juce::String (estimatedBound + 2.0f, 1) + " dB of reduction at most", grSummary (gGlissando));
+    {
+        float worstLimited = 0, worstLimitedTp = 0, quietestOpen = 1.0e9f, loudestOpen = 0, deepest = 0;
         for (auto& L : all)
         {
-            limited += L.limitedSamples < 0 ? 1 : L.limitedSamples;
             worstLimited = std::max (worstLimited, L.extremeLimited);
+            worstLimitedTp = std::max (worstLimitedTp, L.extremeLimitedTp);
             quietestOpen = std::min (quietestOpen, L.extremeOpen);
             loudestOpen = std::max (loudestOpen, L.extremeOpen);
-            helped += L.extremeOpen > 1.0f;
+            deepest = std::max (deepest, L.extremeGrDb);
         }
-        const float ceiling = juce::Decibels::decibelsToGain (fx::OutputLimiter::kCeilingDb);
-        check (limited == 0, "the output limiter never acts in the scenarios above (they are the instrument levels, not the limiter)",
-               juce::String (limited) + " samples limited");
-        check (worstLimited <= ceiling * (1.0f + 1.0e-6f), "extreme case (20 notes ff, master +6 dB, effects on): output never above -0.3 dBFS",
-               "with the limiter " + juce::String (db (worstLimited), 2) + " dBFS at most; without it " + juce::String (db (quietestOpen), 1) + " .. "
-                   + juce::String (db (loudestOpen), 1) + " dBFS, " + juce::String (helped) + " of " + juce::String ((int) all.size()) + " instruments above 0 dBFS");
+        check (worstLimited <= ceiling && worstLimitedTp <= tpLimit, "extreme case (20 notes ff, master +6 dB, effects on): sample peak <= -1 dBFS, true peak <= -0.5 dBTP",
+               "with the limiter " + juce::String (db (worstLimited), 2) + " dBFS, " + juce::String (db (worstLimitedTp), 2) + " dBTP, reduction up to "
+                   + juce::String (deepest, 1) + " dB; without it " + juce::String (db (quietestOpen), 1) + " .. " + juce::String (db (loudestOpen), 1) + " dBFS");
     }
-    // Gestures outside the estimate: no -2 dBFS promise there, but no clipping either (limiter off).
+    // Distortion: limited vs unlimited render of each instrument's most reduced gesture, octave bands over 2 s. A gain
+    // at or below unity only removes energy; whatever a band gains was created by the gain modulation (sidebands of a
+    // gain change that takes 1.4 ms, unavoidable on low notes with a look-ahead this short: they land in the lowest
+    // octaves). Criteria: A-weighted (how loud it is to the ear), the created energy stays 40 dB below the loudest
+    // band; unweighted, 30 dB below.
     {
-        float worstOut = 0;
-        juce::String worstOutId, over2;
-        int above2 = 0;
+        const InstrumentLevels* worst = nullptr;
+        const InstrumentLevels* mostAdded = nullptr;
+        double mostUnweighted = -200;
         for (auto& L : all)
         {
-            const float w = std::max (L.glissando, L.cluster12);
-            if (w > worstOut) { worstOut = w; worstOutId = L.id; }
-            if (db (w) > LoadOptions().maxLoudPlayingPeakDb) { ++above2; over2 << " " << L.id.fromLastOccurrenceOf ("/", false, false) << " " << juce::String (db (w), 2); }
+            if (L.distortion.gesture < 0) continue;
+            if (worst == nullptr || L.distortion.grDb > worst->distortion.grDb) worst = &L;
+            if (mostAdded == nullptr || L.distortion.addedADb > mostAdded->distortion.addedADb) mostAdded = &L;
+            mostUnweighted = std::max (mostUnweighted, L.distortion.addedDb);
         }
-        check (worstOut < 1.0f, "gestures outside the estimate (20-key glissando at 30 ms, 12-key cluster), dry, limiter off: below 0 dBFS",
-               "loudest " + worstOutId + " " + juce::String (db (worstOut), 2) + " dBFS; " + juce::String (above2) + " of " + juce::String ((int) all.size())
-                   + " instrument(s) above " + juce::String (LoadOptions().maxLoudPlayingPeakDb, 1) + " dBFS:" + over2);
+        if (worst != nullptr)
+        {
+            for (auto* L : { worst, mostAdded })
+            {
+                const auto& d = L->distortion;
+                std::cout << "    distortion check, " << (L == worst ? "deepest reduction: " : "most energy created: ") << L->id << ", " << gestureNames[d.gesture]
+                          << " (" << juce::String (d.grDb, 2) << " dB)\n"
+                          << "      residual of the limited render vs the scaled unlimited one: " << juce::String (d.residualDb, 1) << " dB over 3 s, "
+                          << juce::String (d.residualLimitedDb, 1) << " dB where the gain is reduced by more than 0.1 dB\n"
+                          << "      octave bands, limited vs unlimited, dB (band level re the loudest band): " << d.bands << "\n"
+                          << "      largest energy created in a band: " << juce::String (d.addedDb, 1) << " dB re the loudest band, A-weighted "
+                          << juce::String (d.addedADb, 1) << " dB\n";
+            }
+            check (mostAdded->distortion.addedADb <= -40.0 && mostUnweighted <= -30.0,
+                   "distortion: limited vs unlimited renders, energy created in any octave band at least 40 dB (A-weighted; 30 dB unweighted) below the loudest band",
+                   "most created, A-weighted: " + mostAdded->id + " " + juce::String (mostAdded->distortion.addedADb, 1) + " dB (" + gestureNames[mostAdded->distortion.gesture]
+                       + "), unweighted at most " + juce::String (mostUnweighted, 1) + " dB; deepest reduction " + worst->id + ": bands " + juce::String (worst->distortion.bandDropDb, 2) + " .. "
+                       + juce::String (worst->distortion.bandRiseDb, 2) + " dB, created " + juce::String (worst->distortion.addedDb, 1) + " dB");
+        }
+        else check (true, "distortion: the limiter never acted, nothing to compare");
     }
-    // The estimator against the engine on the same two gestures at 48 kHz (its rate), dry, limiter off.
+    // Gestures outside the estimate, dry, entering the limiter: how far above the estimate they go.
+    {
+        float worstIn = 0;
+        juce::String worstInId;
+        int above = 0;
+        for (auto& L : all)
+        {
+            const float w = std::max (L.glissandoDry, L.cluster12Dry);
+            if (w > worstIn) { worstIn = w; worstInId = L.id; }
+            above += db (w) > opt.maxLoudPlayingPeakDb;
+        }
+        check (db (worstIn) <= opt.maxLoudPlayingPeakDb + 2.0f, "gestures outside the estimate (20-key glissando at 30 ms, 12-key cluster), dry: at most 2 dB above the estimate entering the limiter",
+               "loudest " + worstInId + " " + juce::String (db (worstIn), 2) + " dBFS; " + juce::String (above) + " of " + juce::String ((int) all.size())
+                   + " above " + juce::String (opt.maxLoudPlayingPeakDb, 1) + " dBFS");
+    }
+    // The estimator against the engine on the same two gestures at 48 kHz (its rate), dry, before the limiter.
     {
         float worstOver = -200, worstGap = 0;
         juce::String worstOverId, worstGapId;
@@ -728,9 +1193,7 @@ void testRealLibrary (const juce::File& libraryRoot, bool quick)
                "rendered - estimated at most " + juce::String (worstOver, 2) + " dB (" + worstOverId + "); largest difference either way "
                    + juce::String (worstGap, 2) + " dB (" + worstGapId + ")");
     }
-    // The estimator renders at 48 kHz with linear interpolation; the engine plays at the host rate with Hermite
-    // interpolation. Two of the estimated gestures (the chord on C2, the cluster on C4) rendered by the engine at
-    // 44.1, 48 and 96 kHz: same peak within 0.15 dB of the 48 kHz render, and never above the headroom target + 0.15 dB.
+    // Host rate: the estimated chord and cluster (dry, before the limiter) at 44.1, 48 and 96 kHz.
     {
         float worstShift = 0, loudest = -200;
         juce::String worstShiftId, loudestAt;
@@ -747,21 +1210,25 @@ void testRealLibrary (const juce::File& libraryRoot, bool quick)
                 if (pk > loudest) { loudest = pk; loudestAt = L.id + " at " + juce::String (r.rate / 1000.0, 1) + " kHz"; }
             }
         }
-        check (complete && ! all.empty() && worstShift <= 0.15f && loudest <= LoadOptions().maxLoudPlayingPeakDb + 0.15f,
-               "host rate: the estimated chord and cluster peak the same at 44.1, 48 and 96 kHz (estimate at 48 kHz, linear; engine Hermite)",
+        check (complete && ! all.empty() && worstShift <= 0.15f && loudest <= opt.maxLoudPlayingPeakDb + 0.15f,
+               "host rate: the estimated chord and cluster peak the same at 44.1, 48 and 96 kHz, never above the estimate cap (before the limiter)",
                "largest shift from 48 kHz " + juce::String (worstShift, 2) + " dB (" + worstShiftId + "), loudest " + juce::String (loudest, 2) + " dBFS (" + loudestAt + ")");
     }
     {
         int capped = 0;
         float smallest = 1.0e9f;
-        juce::String smallestId;
+        juce::String smallestId, list;
         for (auto& L : all)
-            if (L.error.isEmpty() && L.headroomCutDb > 0.0f) { ++capped; if (L.headroomCutDb < smallest) { smallest = L.headroomCutDb; smallestId = L.id; } }
-        std::cout << "    capped by the loud-playing estimate: " << capped << " of " << all.size() << " instrument(s)"
-                  << (capped > 0 ? ", least " + smallestId + " " + juce::String (smallest, 2) + " dB" : juce::String()) << "\n";
+            if (L.error.isEmpty() && L.headroomCutDb > 0.0f)
+            {
+                ++capped;
+                list << " " << L.id.fromLastOccurrenceOf ("/", false, false) << " " << juce::String (L.headroomCutDb, 1);
+                if (L.headroomCutDb < smallest) { smallest = L.headroomCutDb; smallestId = L.id; }
+            }
+        std::cout << "    capped by the loud-playing estimate: " << capped << " of " << all.size() << " instrument(s):" << list << "\n";
     }
     // Loudness matching: the loader's matched loudness (median attack RMS of the middle notes after the level gain),
-    // and without the headroom cap (what the loudness match alone would give); the single C4 measured in the render.
+    // without the headroom cap (what the loudness match alone would give); the single C4 measured as heard.
     auto spreadOf = [] (std::vector<float> v)
     {
         std::sort (v.begin(), v.end());
@@ -775,25 +1242,28 @@ void testRealLibrary (const juce::File& libraryRoot, bool quick)
     };
     std::vector<float> matched, uncapped, single;
     for (auto& L : all)
-        if (L.error.isEmpty()) { matched.push_back (L.loudnessDb); uncapped.push_back (L.loudnessDb + L.headroomCutDb); single.push_back (L.attackRmsDb); }
+        if (L.error.isEmpty()) { matched.push_back (L.loudnessDb); uncapped.push_back (L.loudnessDb + L.headroomCutDb); single.push_back (L.singleRmsDb); }
     if (! matched.empty())
     {
         const auto m = spreadOf (matched), u = spreadOf (uncapped), sn = spreadOf (single);
         std::cout << "    matched loudness without the headroom cap: " << describe (u) << "\n"
                   << "    matched loudness with it:                  " << describe (m) << "\n"
-                  << "    single C4 attack RMS (render):             " << describe (sn) << "\n";
-        check (std::get<0> (m) < 12.0f, "loudness matching: matched loudness of every instrument within 12 dB (headroom first, then loudness)", describe (m));
+                  << "    single C4 attack RMS, effects on (render):  " << describe (sn) << "\n";
+        check (std::abs (std::get<4> (m) - opt.targetAttackRmsDb) <= 0.5f, "loudness: median matched loudness at the target ("
+               + juce::String (opt.targetAttackRmsDb, 1) + " dB RMS)", describe (m));
+        check (std::get<0> (m) <= kMaxLoudnessSpreadDb, "loudness matching: matched loudness of every instrument within "
+               + juce::String (kMaxLoudnessSpreadDb, 1) + " dB", describe (m));
         int atTargetOrCap = 0;
         for (auto& L : all)
-            atTargetOrCap += L.error.isEmpty() && (L.headroomCutDb <= 0.0f || std::abs (L.estimatedPeakDb - LoadOptions().maxLoudPlayingPeakDb) < 0.05f);
-        check (atTargetOrCap == (int) matched.size(), "every capped instrument is exactly at the headroom limit (as loud as it can be without clipping)",
+            atTargetOrCap += L.error.isEmpty() && (L.headroomCutDb <= 0.0f || std::abs (L.estimatedPeakDb - opt.maxLoudPlayingPeakDb) < 0.05f);
+        check (atTargetOrCap == (int) matched.size(), "every capped instrument is exactly at the headroom cap (as loud as it can be under it)",
                juce::String (atTargetOrCap) + " of " + juce::String ((int) matched.size()));
     }
     testRealLibraryStreamedEstimate (ids);
-    std::cout << "    loudest scenario: " << worstId << " at " << juce::String (db (worst), 1) << " dBFS; " << clipping << " instrument(s) at or above -1 dBFS\n";
     paths::setLibraryRootOverride ({});
 }
 }
+
 
 void runLevelTests (const juce::File& libraryRoot, bool quick)
 {

@@ -1,5 +1,189 @@
 # Swell Keys — rapport de tests
 
+## Niveaux de sortie : plus fort, limiteur à anticipation (11 décembre 2026)
+
+`SwellKeysTests` : **738 / 738** synthétiques, **900 / 900** sur `Banque & preset` (**841 / 841** en `--quick`) ;
+`SwellKeysHostTest` sur le VST3 compilé : 14 / 14 (dont la latence annoncée à l'hôte une fois préparé : 66
+échantillons à 44,1 kHz, 144 à 96 kHz) ; pluginval sévérité 10 sur le VST3 compilé (non installé) : SUCCESS (sa
+fiche « Reported latency: 0 » est lue avant toute préparation, côté hôte VST3, malgré `setLatencySamples` dans le
+constructeur).
+
+Demande du propriétaire : le volume global est un peu faible, le monter légèrement, **surtout sans saturer**.
+
+**Avant** (bd412c7, mesuré avec les réglages actuels) : volume apparié médian **−28,8 dB RMS** (−25 à la phase des
+effets légers), écart **10,9 dB** entre instruments (−36,2 à −25,3) ; les 34 instruments étaient plafonnés pour que
+leurs gestes fortissimo estimés restent à −2 dBFS, ce qui coûtait jusqu'à 11,2 dB aux instruments à forte crête
+(Classic marimba, Energy, Phonia, Cliquer) ; le limiteur de sécurité (latence 0, plafond −0,3 dBFS) n'agissait jamais.
+
+**Principe** : remonter la cible et laisser un vrai limiteur de crête prendre les quelques dB des attaques
+synchrones (10 notes frappées ensemble) au lieu de baisser tout l'instrument.
+
+1. **Limiteur à anticipation** (`Engine/Effects/OutputLimiter.h`, remplace le limiteur de sécurité) : plafond
+   **−1 dBFS en crête vraie** ; détection sur les échantillons et 3 points entre chaque paire (4×, interpolation
+   sinc fenêtrée de 16 points) ; **anticipation 1,5 ms** (72 échantillons à 48 kHz, 66 à 44,1, 144 à 96 ; annoncée
+   par `setLatencySamples` dès la construction puis à chaque `prepareToPlay`, l'hôte la compense) ; le gain descend
+   en rampe droite sur 1,4 ms avant la crête (maximum glissant puis moyenne glissante : le gain appliqué n'est jamais
+   au-dessus de ce que la crête exige, démontré dans le code et testé) ; **maintien 20 ms** (pas d'ondulation du
+   gain sur une basse jusqu'à 25 Hz) ; **relâchement adapté au programme** : 50 ms après une attaque brève, 400 ms
+   quand la réduction dure (une enveloppe lente qui ne se charge, constante 1 s, que pendant les réductions
+   prolongées) ; stéréo lié ; garde finale qui rattrape l'arrondi float du produit (4 à 9 échantillons sur 384 000
+   dans les tests de torture) ; aucune allocation, verrou, disque ni
+   journal dans `process` (tout est alloué dans `prepare`). **Bit-exact sous le plafond** : il ne multiplie pas, la
+   sortie est l'entrée retardée. CPU : 18 µs par bloc de 512 en limitation permanente (0,17 % du temps réel à 48 kHz).
+2. **Calibrage** (`LoadOptions`) : cible **−23 dB RMS** (au lieu de −25), note la plus forte à −3 dBFS au plus (au
+   lieu de −6 : une note seule n'atteint jamais le limiteur), gestes fortissimo estimés plafonnés à **+3,5 dBFS avant
+   le limiteur** (au lieu de −2 dBFS). Aucun nom d'instrument.
+
+**Choix du plafond, par la mesure** (cible −23, 34 instruments, effets par défaut ; réduction maximale du limiteur
+sur l'ensemble de la bibliothèque) :
+
+| Plafond des gestes estimés | Volume apparié médian | Écart entre instruments | (a)–(c) v127 | (d) accord v100 | (e) glissando v127 |
+|---|---|---|---|---|---|
+| +2 dBFS (exemple de la demande) | −24,8 | 9,2 dB | 3,0 dB | 0 | 3,9 dB |
+| +3 dBFS | −23,9 | 8,2 dB | 3,6 dB | 0 | 4,9 dB |
+| **+3,5 dBFS (retenu)** | **−23,4** | **7,7 dB** | **4,1 dB** | **0,3 dB (2 instr.)** | **5,1 dB** |
+| +4 dBFS | −23,0 | 7,2 dB | 4,6 dB | 0,8 dB (3 instr.) | 5,6 dB |
+| +6 dBFS | −23,0 | 5,2 dB | 6,3 dB | 2,8 dB (6 instr.) | 6,6 dB |
+| +8 dBFS | −23,0 | 3,2 dB | 8,3 dB | 4,8 dB (8 instr.) | 6,6 dB |
+
+Les trois objectifs se contredisent pour les instruments à très forte crête : ramener l'écart à 4–5 dB demande
++6 dBFS ou plus, et alors le limiteur agit en jeu normal (accord de 10 notes à vélocité 100 : jusqu'à 2,8 dB sur
+Phonia) et prend plus de 6 dB sur le fortissimo. Priorité « surtout sans saturer » : +3,5 dBFS, le dernier réglage où
+l'accord à vélocité 100 n'est presque pas touché (0,3 dB au plus, sur 2 instruments, 73 ms au-dessus de 0,1 dB) et où
+le fortissimo à 10 notes perd au plus 4 dB. Le réglage unique reste `maxLoudPlayingPeakDb`.
+
+**Résultats** (processeur, 34 instruments, réglages par défaut actuels — Reverb Ambient 25 %, Delay 1/4 ping-pong
+10 %, enveloppe Linéaire —, deux processeurs identiques, l'un avec le limiteur, l'autre sans, mêmes événements) :
+
+- **Volume** : médiane **−23,4 dB RMS** (+5,4 dB par rapport à bd412c7, +1,6 dB par rapport à la phase des effets
+  légers), écart **7,7 dB** (au lieu de 10,9 ; 80 % central dans 4,9 dB) ; 14 instruments exactement à la cible,
+  Felt à −24,4 (gain au maximum, +12 dB), 19 plafonnés (tous exactement au plafond, testé). Les quatre instruments
+  à forte crête montent de 5,5 dB mais
+  restent les plus bas : Classic marimba −30,7, Phonia −29,3, Energy −28,5, Cliquer −27,9 dB RMS (écart non ramené à
+  4–5 dB, voir le choix ci-dessus). Note seule C4 mesurée au rendu avec effets : médiane −24,0 dB RMS (−27,9 avant,
+  à sec).
+- **Sortie** : sur les 5 gestes et une note seule, pour les 34 instruments, crête échantillon **≤ −1,00 dBFS** et
+  crête vraie (4×, interpolateur de 96 points du test) **≤ −0,94 dBTP**. Cas extrême (20 notes fortissimo, master
+  +6 dB, effets) : −1,00 dBFS, −0,92 dBTP, réduction jusqu'à 12,6 dB (sans limiteur : +5,7 à +11,6 dBFS).
+- **Travail du limiteur** (réduction max, instruments touchés, plus longue durée au-dessus de 0,1 dB) :
+  (a) accord 10 notes v127 : **3,75 dB** (Phonia), 20 / 34, 1,1 s (Uzi) ; (b) cluster 10 touches v127 : **3,54 dB**
+  (Old Marimba), 21 / 34, 1,1 s ; (c) arpège pédale 16 notes v127 : **4,05 dB** (Uzi), 15 / 34, 2,2 s (Uzi : réduction
+  qui dure, relâchement lent, voulu) ; (d) même accord à v100 : **0,28 dB** (Phonia ; Good vibes < 0,05 dB), 2 / 34,
+  73 ms ; (e) glissando 20 notes v127 : **5,13 dB** (Uzi), 25 / 34, 1,6 s ; note seule v127 : **jamais** (0 / 34).
+- **Distorsion** : sinus maintenus 3 dB au-dessus du plafond (50 Hz à 5 kHz, régime établi) : THD+N ≤ −145 dB (le
+  maintien de 20 ms garde le gain immobile ; l'ancien relâchement sans maintien donnait −36 dB à 50 Hz). Comparaison
+  limité / non limité sur l'instrument le plus réduit (Uzi, glissando, 5,1 dB) : par bande d'octave, le limité perd
+  1,7 à 2,1 dB de 125 Hz à 16 kHz (la réduction elle-même), sans bande qui monte sauf 62,5 Hz (+16 dB, mais à
+  −43 dB de la bande la plus forte : bandes latérales d'un changement de gain en 1,4 ms sur des notes graves) ; résidu
+  après mise à l'échelle −17,4 dB, qui est le changement de dynamique, pas de la distorsion. Sur toute la
+  bibliothèque, l'énergie créée dans une bande reste à −34,9 dB au plus de la bande la plus forte (non pondéré,
+  Energy, octave 31 Hz) et à −57,3 dB au plus en pondération A (Steamy) ; critère testé : −40 dB pondéré A, −30 dB
+  non pondéré.
+
+**Avant / après** (« avant » = bd412c7 avec les réglages actuels ; le limiteur n'agissait jamais avant) :
+
+| Instrument | Gain (dB) | Volume apparié (dB RMS) | Coupe par l'estimation (dB) | Pire (a–c) avec effets, avant (dBFS) | Note seule C4 avec effets, après (dB RMS) |
+|---|---|---|---|---|---|
+| Keys/Classic Rhodes | −4,3 → +0,4 | −27,6 → **−23,0** | 2,6 → 0,0 | −2,5 | −23,7 |
+| Keys/Duo | −9,1 → −3,6 | −29,6 → **−24,1** | 4,6 → 1,1 | −3,3 | −22,3 |
+| Keys/Energy | −0,1 → +5,4 | −34,0 → **−28,5** | 8,8 → 5,5 | −3,9 | −33,7 |
+| Keys/Good vibes | −1,4 → +3,7 | −28,1 → **−23,0** | 3,1 → 0,0 | −2,6 | −22,9 |
+| Keys/Guitaret | −4,1 → +1,4 | −29,0 → **−23,5** | 4,0 → 0,5 | −4,2 | −25,6 |
+| Keys/Lizard Keys | −4,7 → +0,8 | −32,0 → **−26,5** | 3,0 → 0,5 | −5,3 | −26,6 |
+| Keys/Motioned | +1,5 → +7,0 | −28,8 → **−23,3** | 3,8 → 0,3 | −5,3 | −22,8 |
+| Keys/Retrospective | −5,3 → +0,2 | −28,8 → **−23,3** | 3,8 → 0,3 | −4,5 | −26,1 |
+| Keys/Sky Rhodes | −2,1 → +0,6 | −25,7 → **−23,0** | 0,7 → 0,0 | −3,9 | −24,7 |
+| Keys/Steamy | −6,3 → −1,4 | −28,0 → **−23,0** | 3,0 → 0,0 | −4,6 | −25,0 |
+| Organ/Church | −4,4 → −0,3 | −27,1 → **−23,0** | 2,1 → 0,0 | −2,4 | −23,9 |
+| Organ/Organic | −9,1 → −5,2 | −26,9 → **−23,0** | 1,9 → 0,0 | −1,9 | −22,7 |
+| Organ/The Good One | −10,4 → −4,9 | −29,8 → **−24,3** | 4,8 → 1,3 | −3,7 | −21,8 |
+| Percusive/Celeste | −6,8 → −1,3 | −29,6 → **−24,1** | 4,6 → 1,1 | −5,1 | −19,2 |
+| Percusive/Celestial | −1,4 → +3,7 | −28,1 → **−23,0** | 3,1 → 0,0 | −4,1 | −18,3 |
+| Percusive/Clavinet | −8,5 → −3,0 | −29,6 → **−24,1** | 4,6 → 1,1 | −6,0 | −24,9 |
+| Percusive/Long Notes | −3,1 → −0,9 | −25,3 → **−23,0** | 0,3 → 0,0 | −1,2 | −23,7 |
+| Percusive/Old Marimba | −9,2 → −3,7 | −32,5 → **−27,0** | 4,1 → 1,6 | −3,0 | −26,0 |
+| Percusive/Uzi | +1,1 → +6,6 | −29,9 → **−24,4** | 4,9 → 1,4 | −2,6 | −25,5 |
+| Piano/Cinematic | −5,5 → 0,0 | −29,1 → **−23,6** | 4,1 → 0,6 | −4,8 | −27,2 |
+| Piano/Damped | −0,1 → +4,8 | −27,9 → **−23,0** | 2,9 → 0,0 | −4,2 | −23,8 |
+| Piano/Dreams | −6,4 → −0,9 | −28,9 → **−23,4** | 3,9 → 0,4 | −6,0 | −24,6 |
+| Piano/Eternal | −5,4 → −0,9 | −27,5 → **−23,0** | 2,5 → 0,0 | −4,3 | −21,8 |
+| Piano/Felt | +9,3 → +12,0 | −27,1 → **−24,4** | 2,1 → 0,0 | −4,8 | −24,0 |
+| Piano/Old School | −7,8 → −2,3 | −29,2 → **−23,7** | 4,2 → 0,7 | −3,6 | −24,0 |
+| Piano/Purify | +4,0 → +8,7 | −27,7 → **−23,0** | 2,7 → 0,0 | −3,4 | −22,4 |
+| Piano/Space | −8,1 → −5,2 | −25,9 → **−23,0** | 0,9 → 0,0 | −4,0 | −24,0 |
+| Piano/Undistingurshed | −6,1 → −2,4 | −26,7 → **−23,0** | 1,7 → 0,0 | −3,3 | −22,5 |
+| Plucks/Classic marimba | −10,7 → −5,2 | −36,2 → **−30,7** | 11,2 → 7,7 | −5,1 | −32,1 |
+| Plucks/Cliquer | −12,1 → −6,6 | −33,4 → **−27,9** | 8,4 → 4,9 | −5,7 | −26,7 |
+| Plucks/Dirt | −11,7 → −8,2 | −26,5 → **−23,0** | 1,5 → 0,0 | −3,2 | −23,6 |
+| Plucks/Marimba | −10,8 → −5,3 | −31,0 → **−25,5** | 6,0 → 2,5 | −3,6 | −22,8 |
+| Plucks/Metal | −13,7 → −8,2 | −31,8 → **−26,3** | 6,8 → 3,3 | −5,3 | −25,7 |
+| Plucks/Phonia | −13,3 → −7,8 | −34,8 → **−29,3** | 8,4 → 5,9 | −2,8 | −27,5 |
+
+Gestes après correction, avec effets : crête à l'entrée du limiteur (dBFS) · réduction max / durée au-dessus de
+0,1 dB ; « — » : le limiteur ne fait rien. En sortie, toujours ≤ −1,00 dBFS et ≤ −0,94 dBTP.
+
+| Instrument | (a) accord 10 notes v127 | (b) cluster 10 touches v127 | (c) arpège pédale 16 notes v127 | (d) accord 10 notes v100 | (e) glissando 20 notes v127 |
+|---|---|---|---|---|---|
+| Keys/Classic Rhodes | −1,2 · — | +0,2 · **1,2** dB / 407 ms | +2,1 · **3,1** dB / 521 ms | −4,5 · — | +1,4 · **2,4** dB / 782 ms |
+| Keys/Duo | −1,2 · — | +2,2 · **3,2** dB / 192 ms | −1,4 · — | −4,6 · — | −0,5 · **0,5** dB / 117 ms |
+| Keys/Energy | +1,6 · **2,6** dB / 208 ms | −6,8 · — | −5,2 · — | −1,8 · — | −5,6 · — |
+| Keys/Good vibes | +2,5 · **3,5** dB / 273 ms | −2,1 · — | −1,9 · — | −1,0 · **0,0** dB / 0 ms | −0,8 · **0,2** dB / 77 ms |
+| Keys/Guitaret | +1,1 · **2,1** dB / 457 ms | −2,5 · — | +1,3 · **2,3** dB / 636 ms | −2,3 · — | +2,7 · **3,7** dB / 720 ms |
+| Keys/Lizard Keys | −0,8 · **0,2** dB / 42 ms | −4,4 · — | +0,2 · **1,2** dB / 600 ms | −4,6 · — | −2,0 · — |
+| Keys/Motioned | +0,2 · **1,2** dB / 303 ms | −0,1 · **0,9** dB / 131 ms | −0,6 · **0,4** dB / 91 ms | −3,1 · — | +0,6 · **1,6** dB / 287 ms |
+| Keys/Retrospective | −0,7 · **0,3** dB / 97 ms | +1,0 · **2,0** dB / 167 ms | −2,4 · — | −4,2 · — | −1,0 · **0,0** dB / 0 ms |
+| Keys/Sky Rhodes | −2,2 · — | −1,5 · — | −1,1 · — | −5,3 · — | −0,7 · **0,3** dB / 103 ms |
+| Keys/Steamy | −0,5 · **0,5** dB / 102 ms | +0,4 · **1,4** dB / 151 ms | −2,3 · — | −4,0 · — | +0,3 · **1,3** dB / 179 ms |
+| Organ/Church | −0,7 · **0,3** dB / 83 ms | +0,4 · **1,4** dB / 839 ms | +1,7 · **2,7** dB / 1424 ms | −4,7 · — | +2,7 · **3,7** dB / 1593 ms |
+| Organ/Organic | −1,2 · — | −0,2 · **0,8** dB / 224 ms | +2,0 · **3,0** dB / 311 ms | −4,6 · — | +2,8 · **3,8** dB / 897 ms |
+| Organ/The Good One | −3,9 · — | −2,2 · — | +1,8 · **2,8** dB / 1436 ms | −6,6 · — | +1,2 · **2,2** dB / 1374 ms |
+| Percusive/Celeste | −0,6 · **0,4** dB / 110 ms | −0,6 · **0,4** dB / 89 ms | +0,4 · **1,4** dB / 180 ms | −3,7 · — | +2,8 · **3,8** dB / 676 ms |
+| Percusive/Celestial | −0,6 · **0,4** dB / 228 ms | +1,0 · **2,1** dB / 247 ms | +0,9 · **2,0** dB / 356 ms | −4,0 · — | +3,9 · **5,0** dB / 814 ms |
+| Percusive/Clavinet | −0,5 · **0,6** dB / 108 ms | −0,6 · **0,4** dB / 88 ms | −0,7 · **0,3** dB / 76 ms | −3,9 · — | +0,8 · **1,8** dB / 213 ms |
+| Percusive/Long Notes | −3,3 · — | −1,8 · — | +1,1 · **2,1** dB / 315 ms | −5,8 · — | +0,9 · **1,9** dB / 919 ms |
+| Percusive/Old Marimba | −1,2 · — | +2,5 · **3,5** dB / 191 ms | −3,9 · — | −4,6 · — | −3,0 · — |
+| Percusive/Uzi | +1,9 · **3,1** dB / 1105 ms | +1,3 · **2,4** dB / 1059 ms | +2,9 · **4,0** dB / 2202 ms | −1,8 · — | +4,1 · **5,1** dB / 1605 ms |
+| Piano/Cinematic | −1,6 · — | +0,7 · **1,8** dB / 161 ms | −2,4 · — | −5,0 · — | −0,9 · **0,1** dB / 73 ms |
+| Piano/Damped | −0,9 · **0,1** dB / 24 ms | +0,7 · **1,7** dB / 238 ms | −0,8 · **0,2** dB / 43 ms | −4,3 · — | +1,1 · **2,1** dB / 354 ms |
+| Piano/Dreams | −3,3 · — | −1,5 · — | −0,5 · **0,5** dB / 118 ms | −6,6 · — | +1,8 · **2,8** dB / 289 ms |
+| Piano/Eternal | −0,9 · **0,1** dB / 0 ms | −2,1 · — | +0,2 · **1,2** dB / 636 ms | −4,3 · — | +0,9 · **1,9** dB / 548 ms |
+| Piano/Felt | −2,9 · — | −3,2 · — | −2,1 · — | −6,3 · — | −0,8 · **0,2** dB / 54 ms |
+| Piano/Old School | +1,9 · **2,9** dB / 183 ms | 0,0 · **1,0** dB / 140 ms | −2,0 · — | −1,5 · — | −0,1 · **0,9** dB / 132 ms |
+| Piano/Purify | +0,6 · **1,6** dB / 198 ms | +1,2 · **2,3** dB / 172 ms | −1,1 · — | −2,9 · — | +1,2 · **2,2** dB / 358 ms |
+| Piano/Space | −1,1 · — | −1,5 · — | −2,6 · — | −4,6 · — | −1,2 · — |
+| Piano/Undistingurshed | −2,6 · — | +0,4 · **1,4** dB / 238 ms | −1,6 · — | −6,0 · — | +2,3 · **3,3** dB / 324 ms |
+| Plucks/Classic marimba | −1,8 · — | +0,4 · **1,4** dB / 150 ms | −8,9 · — | −5,2 · — | −8,1 · — |
+| Plucks/Cliquer | −0,2 · **0,8** dB / 125 ms | −3,9 · — | −5,9 · — | −3,6 · — | −4,3 · — |
+| Plucks/Dirt | +0,3 · **1,3** dB / 147 ms | −1,7 · — | −1,7 · — | −3,2 · — | −0,5 · **0,5** dB / 222 ms |
+| Plucks/Marimba | −2,3 · — | +1,9 · **2,9** dB / 183 ms | −3,2 · — | −5,8 · — | −2,2 · — |
+| Plucks/Metal | +0,2 · **1,2** dB / 143 ms | −0,2 · **0,8** dB / 123 ms | −5,3 · — | −3,3 · — | −3,7 · — |
+| Plucks/Phonia | +2,7 · **3,7** dB / 201 ms | −0,5 · **0,5** dB / 100 ms | −5,8 · — | −0,7 · **0,3** dB / 73 ms | −4,4 · — |
+
+**Limites connues, chiffres réels** :
+
+- Écart de volume apparié 7,7 dB (objectif 4–5 dB non atteint) : c'est le prix de ne pas faire agir le limiteur en
+  jeu normal (tableau du choix ci-dessus).
+- Latence de 1,5 ms : compensée par l'hôte en lecture, mais ajoutée au jeu en direct. Le test d'attaque (« moins de
+  4 ms ») retire maintenant la latence annoncée et l'affiche (3,98 ms + 1,50 ms).
+- Bandes latérales graves d'un changement de gain rapide (anticipation courte) : jusqu'à −34,9 dB de la bande la plus
+  forte, dans l'octave 22–44 Hz (Energy, accord fortissimo), là où l'oreille est la moins sensible.
+- Bruit blanc pleine bande +12 dBFS (torture, énergie jusqu'à Nyquist) : crête vraie −0,34 dBTP, car un
+  interpolateur de 16 points sous-estime près de Nyquist ; limité à 18 kHz : −0,96 dBTP. Les instruments réels :
+  ≤ −0,94 dBTP.
+- Après une réduction qui dure (arpège pédale, glissando), le retour complet à l'unité prend jusqu'à 2,6 s
+  (au-dessus de 0,1 dB : 2,2 s au plus) : c'est le relâchement lent voulu, qui évite le pompage.
+- La gamme de réduction mesurée vaut pour la sensibilité de vélocité par défaut (85 %) ; à 0 % chaque note est à
+  pleine vélocité et un accord « v100 » sonne comme un v127.
+- AU : non revalidé (auval exige l'installation dans `~/Library`, exclue ici) ; même code que le VST3.
+
+Tests ajoutés ou changés (`Tests/LevelTests.cpp`, `Tests/EngineTests.cpp`, `Tests/HostTest.cpp`) : latence ≤ 1,5 ms
+à 7 fréquences et annoncée par le processeur et par le VST3 ; délai bit-exact sous le plafond (blocs aléatoires) ;
+crêtes inter-échantillons (sinus fs/4 à −1,5 dBFS échantillon, +1,5 dBTP → −1,00 dBTP) ; torture jusqu'à +12 dBFS
+(échantillon ≤ −1 dBFS, crête vraie) ; rampe d'attaque avant la crête ; relâchement adapté au programme ; THD+N ;
+mono, non-fini, inactif ; CPU ; sur la vraie bibliothèque : volume apparié (médiane à la cible ±0,5 dB, écart
+≤ 8 dB), sortie ≤ −1 dBFS / ≤ −0,5 dBTP par instrument, réduction : jamais sur une note seule, ≤ 0,5 dB sur l'accord
+v100, ≤ 5,5 dB sur (a)–(c), ≤ 7,5 dB sur (e), cas extrême, distorsion ; queue de `getTailLengthSeconds` + 1,5 ms.
+
 ## Niveaux de sortie : revue (11 décembre 2026)
 
 `SwellKeysTests` : **721 / 721** synthétiques, **875 / 875** sur `Banque & preset` (**817 / 817** en `--quick`).

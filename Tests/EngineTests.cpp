@@ -688,12 +688,15 @@ static void testProcessor (const juce::File& root, bool quick)
 
     p.releaseResources(); p.setPlayConfigDetails (0, 2, 48000, 256); p.prepareToPlay (48000, 256);
     {
-        // Latency of the attack: first audible output right after the note-on (leading silence skipped).
+        // Latency of the attack: first audible output right after the note-on (leading silence skipped), measured as
+        // a host plays it: minus the latency the plug-in reports (the output limiter's 1.5 ms look-ahead), which the
+        // host compensates.
         auto out = renderProcessor (p, { { 1000, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 120) } }, 24000, 256);
         const float pk = peakOf (out);
         size_t first = 0; while (first < out.size() && std::abs (out[first]) < pk * 0.0316f) ++first;   // -30 dB of the peak
-        const double ms = ((double) first - 1000.0) / 48.0;
-        check (ms >= 0.0 && ms < 4.0, "attack starts within 4 ms of the note-on (leading silence skipped)", juce::String (ms, 2) + " ms to -30 dB of peak");
+        const double ms = ((double) first - 1000.0 - p.getLatencySamples()) / 48.0;
+        check (ms >= 0.0 && ms < 4.0, "attack starts within 4 ms of the note-on (leading silence skipped, reported latency compensated)",
+               juce::String (ms, 2) + " ms to -30 dB of peak, + " + juce::String (p.getLatencySamples() / 48.0, 2) + " ms of reported latency");
         renderProcessor (p, { { 0, juce::MidiMessage::allSoundOff (1) } }, 4800, 256);
     }
     {
@@ -1214,8 +1217,9 @@ static void testReleaseTriggerTail()
         setReal (p, params::id::revOn, 0.0f);
         setReal (p, params::id::dlyOn, 0.0f);
         const double release = realValue (p, params::id::release);
-        check (loadInto (p, "Keys/Plain", 48000, 256) && std::abs (p.getTailLengthSeconds() - (release + 0.05)) < 1e-6,
-               "no release samples: Release + 50 ms", juce::String (p.getTailLengthSeconds(), 3));
+        const double lookAhead = swellkeys::fx::OutputLimiter::kMaxLatencyMs * 0.001;   // the output limiter delays the tail too
+        check (loadInto (p, "Keys/Plain", 48000, 256) && std::abs (p.getTailLengthSeconds() - (release + 0.05 + lookAhead)) < 1e-6,
+               "no release samples: Release + 50 ms + the limiter's 1.5 ms look-ahead", juce::String (p.getTailLengthSeconds(), 4));
         const bool loaded = loadInto (p, "Keys/Damper", 48000, 256);
         const auto inst = p.getLoadedInstrument();
         const double longest = inst != nullptr ? inst->longestReleaseTriggerSeconds() : 0.0;

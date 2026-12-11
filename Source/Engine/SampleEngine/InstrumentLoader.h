@@ -17,9 +17,12 @@ struct LoadOptions
 
     int maxStretchSemitones = 24;           // keys beyond the sampled range are transposed this far at most
     bool loudnessMatch = true;              // bring every instrument to the same attack loudness
-    float targetAttackRmsDb = -25.0f;       // reference loudness of a single note (calibrated, see docs)
-    float maxPeakAfterGainDb = -6.0f;       // never push the loudest note above this
-    float maxLoudPlayingPeakDb = -2.0f;     // nor the estimated peak of loud chords / clusters / arpeggios (see below)
+    float targetAttackRmsDb = -23.0f;       // reference loudness of a single note (calibrated, see Documentation/TEST_REPORT.md)
+    float maxPeakAfterGainDb = -3.0f;       // never push the loudest single note above this (2 dB under the output limiter)
+    // Nor the estimated peak of loud playing at velocity 127 (chords / clusters / arpeggios, see below), entering the
+    // output limiter (ceiling -1 dBTP, Engine/Effects/OutputLimiter.h): the limiter takes at most about 4 dB off
+    // those gestures, and nothing off a ten-note chord at velocity 100 on all but the most percussive instruments.
+    float maxLoudPlayingPeakDb = 3.5f;
     float maxGainDb = 12.0f;                // limits of the loudness correction
     bool trimLeadingSilence = true;         // start playback at the analysed onset (files untouched)
 };
