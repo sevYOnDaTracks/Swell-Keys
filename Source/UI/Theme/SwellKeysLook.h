@@ -48,5 +48,9 @@ public:
     juce::Font getAlertWindowTitleFont() override   { return uiFont (18.0f, true); }
     juce::Font getAlertWindowMessageFont() override { return uiFont (15.0f); }
     juce::Font getAlertWindowFont() override        { return uiFont (14.0f); }
+    // Tooltips in Geist like the rest of the interface (LookAndFeel_V4 draws them in the system sans-serif).
+    juce::Rectangle<int> getTooltipBounds (const juce::String& tipText, juce::Point<int> screenPos, juce::Rectangle<int> parentArea) override;
+    void drawTooltip (juce::Graphics&, const juce::String& text, int width, int height) override;
+    static juce::TextLayout layoutTooltip (const juce::String& text, juce::Colour);   // also for tests
 };
 }

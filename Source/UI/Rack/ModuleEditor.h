@@ -8,7 +8,7 @@ class SwellKeysProcessor;
 namespace swellkeys::ui
 {
 // Detail editor of a rack module (Delay or Reverb): an overlay over the centre column (banner + rack) with every
-// parameter of that module at a comfortable size. Close with x, Esc or a second click on the module's name.
+// parameter of that module at a comfortable size. It covers the module names; close with x or Esc.
 // Documentation/PHASE5_DESIGN.md §6.2.
 class ModuleEditor : public juce::Component
 {
@@ -27,6 +27,7 @@ public:
     const juce::String& getModuleId() const noexcept { return shownId; }
     EffectsPanel* getPanel() const noexcept { return panel.get(); }
     std::function<void()> onClose;   // after close()
+    juce::Button& getCloseButton() noexcept { return closeButton; }   // tests
 
 private:
     SwellKeysProcessor& proc;

@@ -115,8 +115,8 @@ Résultats mesurés et défauts corrigés : `Documentation/TEST_REPORT.md`.
   Delay → Reverb → volume → limiteur). Chaque module : power, nom, voyant de traîne, pilule SYNC / HQ, fader Mix,
   visuel calculé depuis les vrais réglages (échos, anneaux) et deux réglages essentiels. Éteint, il est grisé mais
   reste utilisable. Clic droit sur l'en-tête : « Reset module ». Les deux modules se partagent toute la largeur du rack.
-- Clic sur le nom (ou le chevron) : l'éditeur détaillé du module s'ouvre au centre avec ses 10 paramètres ; Échap, la
-  croix ou un second clic le ferment.
+- Clic sur le nom (ou le chevron) : l'éditeur détaillé du module s'ouvre au centre avec ses 10 paramètres ; Échap ou la
+  croix le ferment.
 - Le rack sait accueillir d'autres modules (phase 6) : tant qu'ils tiennent, ils se partagent la largeur ; au-delà, il
   défile (chevrons, points, molette). Rien de tout cela n'est affiché avec Delay et Reverb seuls.
 - **Phase 5 (Reverse) retirée** : après essai, le propriétaire a demandé de retirer le Sample Reverse, le Tempo Reverse FX

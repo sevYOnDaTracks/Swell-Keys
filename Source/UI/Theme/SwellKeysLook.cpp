@@ -31,6 +31,36 @@ juce::Font geist (const juce::Typeface::Ptr& face, float height)
 }
 }
 
+juce::TextLayout SwellKeysLook::layoutTooltip (const juce::String& text, juce::Colour colour)
+{
+    constexpr float maxWidth = 400.0f;
+    juce::AttributedString s;
+    s.setJustification (juce::Justification::centred);
+    s.append (text, uiFont (13.0f, true), colour);
+    juce::TextLayout tl;
+    tl.createLayoutWithBalancedLineLengths (s, maxWidth);
+    return tl;
+}
+
+juce::Rectangle<int> SwellKeysLook::getTooltipBounds (const juce::String& tipText, juce::Point<int> screenPos, juce::Rectangle<int> parentArea)
+{
+    const auto tl = layoutTooltip (tipText, juce::Colours::black);
+    const int w = (int) (tl.getWidth() + 14.0f), h = (int) (tl.getHeight() + 6.0f);
+    return juce::Rectangle<int> (screenPos.x > parentArea.getCentreX() ? screenPos.x - (w + 12) : screenPos.x + 24,
+                                 screenPos.y > parentArea.getCentreY() ? screenPos.y - (h + 6) : screenPos.y + 6, w, h)
+        .constrainedWithin (parentArea);
+}
+
+void SwellKeysLook::drawTooltip (juce::Graphics& g, const juce::String& text, int width, int height)
+{
+    const juce::Rectangle<int> bounds (width, height);
+    g.setColour (findColour (juce::TooltipWindow::backgroundColourId));
+    g.fillRoundedRectangle (bounds.toFloat(), 3.0f);
+    g.setColour (findColour (juce::TooltipWindow::outlineColourId));
+    g.drawRoundedRectangle (bounds.toFloat().reduced (0.5f, 0.5f), 3.0f, 1.0f);
+    layoutTooltip (text, findColour (juce::TooltipWindow::textColourId)).draw (g, bounds.toFloat().reduced (7.0f, 3.0f));
+}
+
 juce::Font uiFont (float height, bool bold)
 {
     auto* fonts = EmbeddedFonts::getInstance();

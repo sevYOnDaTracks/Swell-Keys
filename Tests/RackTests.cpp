@@ -327,6 +327,19 @@ void testSharingAndScrolling (SwellKeysEditor& ed)
            "back to Delay | Reverb: the same layout as before, no chevrons, no dots");
 }
 
+// The detail editor's picture and knob rows fill the body under the header (16 px padding): at most a few px blank
+// above or below them.
+juce::String detailBodyGaps (const EffectsPanel& panel, int& worst)
+{
+    const int bodyTop = EffectsPanel::kHeaderHeight + 16, bodyBottom = panel.getHeight() - 16;
+    juce::Rectangle<int> knobs;
+    for (auto* c : panel.getChildren())
+        if (dynamic_cast<Knob*> (c) != nullptr && c->isVisible()) knobs = knobs.isEmpty() ? c->getBounds() : knobs.getUnion (c->getBounds());
+    const auto v = panel.getVisualArea();
+    worst = std::max ({ knobs.getY() - bodyTop, bodyBottom - knobs.getBottom(), v.getY() - bodyTop, bodyBottom - v.getBottom() });
+    return "knobs " + knobs.toString() + ", picture " + v.toString() + ", body " + juce::String (bodyTop) + ".." + juce::String (bodyBottom);
+}
+
 void testModuleEditor (SwellKeysProcessor& p, SwellKeysEditor& ed)
 {
     section ("FX rack: detail editors");
@@ -353,6 +366,11 @@ void testModuleEditor (SwellKeysProcessor& p, SwellKeysEditor& ed)
     Audit a;
     a.visit (me);
     check (a.ok(), "Delay detail editor layout: inside, no overlap, targets >= 22 px, texts fit", a.summary());
+    {
+        int worst = 0;
+        const auto d = detailBodyGaps (*me.getPanel(), worst);
+        check (worst <= 4, "Delay detail editor: the picture and the knob rows fill the body, no blank band", d);
+    }
     me.keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
     check (! me.isOpen() && ! me.isVisible() && rack.isVisible(), "Esc closes it");
     ed.openModuleEditor ("reverb");
@@ -364,9 +382,44 @@ void testModuleEditor (SwellKeysProcessor& p, SwellKeysEditor& ed)
     Audit ar;
     ar.visit (me);
     check (ar.ok(), "Reverb detail editor layout: inside, no overlap, targets >= 22 px, texts fit", ar.summary());
-    ed.openModuleEditor ("reverb");
-    check (! me.isOpen(), "a second click closes it");
+    {
+        int worst = 0;
+        const auto d = detailBodyGaps (*me.getPanel(), worst);
+        check (worst <= 4, "Reverb detail editor: the picture and the knob rows fill the body, no blank band", d);
+    }
+    {
+        // The overlay covers the module names: a click where REVERB was reaches the detail editor, not the module.
+        auto* rv = rack.findModule ("reverb");
+        auto* content = me.getParentComponent();   // the editor's scaled content (the editor itself is not on screen here)
+        const auto namePt = content->getLocalPoint (rv, rv->getExpandArea().getCentre());
+        auto* hit = content->getComponentAt (namePt);
+        check (hit != nullptr && (hit == &me || me.isParentOf (hit)), "the open detail editor covers the module names",
+               namePt.toString() + (hit == nullptr ? " -> nothing" : hit == rv || rv->isParentOf (hit) ? " -> the Reverb module" : juce::String()));
+        ed.openModuleEditor ("reverb");
+        check (me.isOpen() && me.getModuleId() == "reverb", "opening the module already shown keeps it open");
+    }
+    me.getCloseButton().triggerClick();
+    pumpMessages (20);
+    check (! me.isOpen() && ! me.isVisible() && rack.isVisible(), "its x button closes it");
     check (! me.open ("tempoReverse") && ! me.open ("reverseReverb") && ! me.isOpen(), "no detail editor for the withdrawn Reverse modules");
+
+    {
+        // Tooltips (the rack's controls carry many) are drawn in Geist like the rest, not in the system sans-serif.
+        auto* look = dynamic_cast<SwellKeysLook*> (&ed.getLookAndFeel());
+        const auto tl = SwellKeysLook::layoutTooltip ("Delay Mix - drag up or down, double-click to reset", juce::Colours::white);
+        const auto geist = uiFont (13.0f, true).getTypefaceName();
+        bool inGeist = look != nullptr && tl.getNumLines() > 0 && geist.containsIgnoreCase ("Geist");
+        juce::String faces;
+        for (int i = 0; i < tl.getNumLines(); ++i)
+            for (auto* run : tl.getLine (i).runs)
+            {
+                inGeist &= run->font.getTypefaceName() == geist;
+                faces << run->font.getTypefaceName() << " ";
+            }
+        juce::Rectangle<int> parent (0, 0, 1000, 800);
+        const auto b = look != nullptr ? look->getTooltipBounds ("Delay Mix", { 100, 100 }, parent) : juce::Rectangle<int>();
+        check (inGeist && parent.contains (b) && b.getWidth() >= 40, "tooltips are laid out and drawn in Geist", faces + b.toString());
+    }
 }
 
 void testLayoutAudit (SwellKeysEditor& ed)
@@ -492,6 +545,38 @@ void testPhase5States (SwellKeysProcessor& p)
         juce::MemoryBlock again;
         r.getStateInformation (again);
         check (again == current, "a version 2 project of this build restores and saves back byte-identical");
+    }
+
+    // A project of a later build, with a parameter this build does not have (not a retired id): its value is kept and
+    // saved back, as JUCE keeps it, so that build finds it again. Only the retired Reverse ids are dropped.
+    {
+        auto future = juce::ValueTree::fromXml (*xml);
+        juce::ValueTree c ("PARAM");
+        c.setProperty ("id", "futureParam", nullptr);
+        c.setProperty ("value", 0.625f, nullptr);
+        future.appendChild (c, nullptr);
+        auto snap = juce::JSON::parse (future.getProperty ("presetSnapshot").toString());
+        if (auto* o = snap.getDynamicObject()) o->setProperty ("futureParam", 0.375);
+        future.setProperty ("presetSnapshot", juce::JSON::toString (snap, true), nullptr);
+        juce::MemoryBlock later;
+        if (auto x = future.createXml()) juce::AudioProcessor::copyXmlToBinary (*x, later);
+        SwellKeysProcessor r;
+        r.setStateInformation (later.getData(), (int) later.getSize());
+        pumpMessages (50);
+        juce::MemoryBlock back;
+        r.getStateInformation (back);
+        bool kept = false, inSnapshot = false;
+        if (auto bx = juce::AudioProcessor::getXmlFromBinary (back.getData(), (int) back.getSize()))
+        {
+            const auto bt = juce::ValueTree::fromXml (*bx);
+            const auto fp = bt.getChildWithProperty ("id", "futureParam");
+            kept = fp.isValid() && std::abs ((float) fp.getProperty ("value") - 0.625f) < 1.0e-6f;
+            const auto bs = juce::JSON::parse (bt.getProperty ("presetSnapshot").toString());
+            inSnapshot = bs.getDynamicObject() != nullptr && bs.getDynamicObject()->hasProperty ("futureParam")
+                         && std::abs ((double) bs["futureParam"] - 0.375) < 1.0e-6;
+        }
+        check (kept && inSnapshot && r.isPresetModified() == p.isPresetModified(),
+               "a later build's unknown parameter survives a load and save here (state and preset snapshot)");
     }
 
     // A user preset saved by the phase 5 test build (Reverse values in its parameters).

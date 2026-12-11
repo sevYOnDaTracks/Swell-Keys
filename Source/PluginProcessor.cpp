@@ -205,23 +205,21 @@ SwellKeysProcessor::ParamValues SwellKeysProcessor::valuesFromJson (const juce::
     return values;
 }
 
-void SwellKeysProcessor::dropUnknownParameters (juce::ValueTree& state) const
+void SwellKeysProcessor::dropRetiredParameters (juce::ValueTree& state)
 {
-    const auto known = currentValues();
     for (int i = state.getNumChildren(); --i >= 0;)
     {
         const auto child = state.getChild (i);
-        if (child.hasType ("PARAM") && known.find (child.getProperty ("id").toString()) == known.end())
+        if (child.hasType ("PARAM") && params::isRetiredId (child.getProperty ("id").toString()))
             state.removeChild (i, nullptr);
     }
 }
 
-SwellKeysProcessor::ParamValues SwellKeysProcessor::knownValuesOnly (const ParamValues& values) const
+SwellKeysProcessor::ParamValues SwellKeysProcessor::withoutRetiredValues (const ParamValues& values)
 {
-    const auto known = currentValues();
     ParamValues out;
     for (auto& [pid, v] : values)
-        if (known.find (pid) != known.end()) out[pid] = v;
+        if (! params::isRetiredId (pid)) out[pid] = v;
     return out;
 }
 
@@ -749,10 +747,11 @@ void SwellKeysProcessor::setStateInformation (const void* data, int size)
     stateRestored = true;   // from now on the first-run default never applies to this instance
     const int version = (int) state.getProperty ("stateFormatVersion", 1);
     const auto id = state.getProperty ("instrumentId").toString();
-    // Values of parameters this build does not have are ignored and dropped, so they are not saved again: the Reverse
-    // parameters (rvs*, rfx*, rrv*, version hint 3) and the host tempo stored for their Grid Align latency, written by
-    // the phase 5 test build and withdrawn since (Documentation/PHASE5_DESIGN.md). Their ids are never reused.
-    dropUnknownParameters (state);
+    // The retired Reverse parameters (rvs*, rfx*, rrv*, version hint 3) and the host tempo stored for their Grid Align
+    // latency, written by the phase 5 test build and withdrawn since (Documentation/PHASE5_DESIGN.md), are ignored and
+    // dropped, so they are not saved again. Their ids are never reused. Any other parameter this build does not know
+    // (one added by a later build) is kept as JUCE keeps it, and saved back, so that build finds its value again.
+    dropRetiredParameters (state);
     for (auto* prop : { "hostBpm", "hostTimeSigNum", "hostTimeSigDen" }) state.removeProperty (prop, nullptr);
     // A project saved before an effect existed has no value for its power switch: that effect restores OFF, so an
     // existing mix keeps its sound (the default is "on", which the parameter would otherwise take). Its other
@@ -789,7 +788,7 @@ void SwellKeysProcessor::setStateInformation (const void* data, int size)
         key = state.getProperty ("presetKey").toString();
         name = state.getProperty ("presetName").toString();
         file = state.getProperty ("presetFile").toString();
-        values = knownValuesOnly (valuesFromJson (state.getProperty ("presetSnapshot").toString()));
+        values = withoutRetiredValues (valuesFromJson (state.getProperty ("presetSnapshot").toString()));
         if (id.isNotEmpty() && key == "inst:" + id && name == id)
         {
             // Migrated from version 1 and saved again before the first scan: the name is still the raw id.

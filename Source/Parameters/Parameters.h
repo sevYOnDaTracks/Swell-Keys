@@ -10,7 +10,11 @@ inline constexpr int kVersionHintEffects = 2;    // reverb and delay (added afte
 inline constexpr int kVersionHint = kVersionHintEffects;   // the latest release's hint
 // Retired, never to be reused: version hint 3 and the ids rvs* (Sample Reverse), rfx* (Tempo Reverse FX) and rrv*
 // (Reverse Reverb) of the phase 5 test build, withdrawn at the owner's request. States that contain them still load
-// (the values are ignored, SwellKeysProcessor::setStateInformation).
+// (the values are ignored and dropped, SwellKeysProcessor::setStateInformation).
+inline bool isRetiredId (const juce::String& paramId)
+{
+    return paramId.startsWith ("rvs") || paramId.startsWith ("rfx") || paramId.startsWith ("rrv");
+}
 
 namespace id
 {

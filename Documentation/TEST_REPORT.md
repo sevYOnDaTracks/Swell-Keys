@@ -1,5 +1,20 @@
 # Swell Keys — rapport de tests
 
+## Phase 5 retirée : corrections après relecture (11 décembre 2026)
+
+- `SwellKeysTests` : **791 / 791** synthétiques, **962 / 962** sur `Banque & preset` (**903 / 903** en `--quick`),
+  `--level-only` **87 / 87**, captures `--screenshots` **22 / 22** ; `SwellKeysHostTest` : 14 / 14 ; pluginval
+  (strictness 10, en process) : SUCCESS.
+- Restauration d'état : seuls les identifiants retirés (`rvs*`, `rfx*`, `rrv*`, `params::isRetiredId`) et le tempo
+  `hostBpm` / `hostTimeSig*` sont supprimés. Un paramètre inconnu d'une version future est de nouveau conservé et
+  réenregistré (état et instantané du preset), comme sur `main` (test de régression dans `RackTests`).
+- L'éditeur détaillé recouvre les noms des modules : il se ferme par la croix ou Échap (le « second clic » annoncé
+  n'était pas possible, retiré du code, des commentaires et du README ; tests : la croix ferme, le nom est recouvert).
+- Éditeurs détaillés : l'image et les deux rangées de réglages remplissent le corps (plus de bande vide de 70 px en
+  haut et en bas, vérifié par test).
+- Infobulles dessinées en Geist (`SwellKeysLook::drawTooltip` / `getTooltipBounds`), comme le reste de l'interface.
+- `Knob::Style::compact`, inutilisé depuis le rack, supprimé.
+
 ## Phase 5 (Reverse) retirée, rack d'effets gardé (11 décembre 2026)
 
 Décision du propriétaire après essai : « enlève reverse reverb et le reverse aussi, laisse juste ça comme ça, on va pas

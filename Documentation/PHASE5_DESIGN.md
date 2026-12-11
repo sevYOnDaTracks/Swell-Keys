@@ -448,7 +448,7 @@ Header 0–76, keyboard 590–780 and status 780–810 are unchanged. The middle
 
 - Widths add up to 714 + 3 × 8 = 738.
 - If `rfxDivision` is 1/32, 2 Bars or 4 Bars (set from the Reverse page or by automation), no grid cell is lit and the header readout shows the division.
-- **Detail editor**: clicking the name or chevron of Delay or Reverb opens an overlay over the centre column (banner + rack, 738 × 454) with every parameter of that module at a comfortable size. Close with ×, Esc or a second click. The existing `EffectsPanel` layouts may be repurposed for it.
+- **Detail editor**: clicking the name or chevron of Delay or Reverb opens an overlay over the centre column (banner + rack, 738 × 454) with every parameter of that module at a comfortable size. Close with × or Esc (the overlay covers the module names). The existing `EffectsPanel` layouts may be repurposed for it.
 - **Phase 6 growth**: `FxRack::addModule(std::unique_ptr<FxModule>, int chainPosition)` (modules sorted by chain position) and `FxModule::preferredWidth()`. When the total width exceeds the rack:
   - the strip scrolls horizontally (trackpad, wheel, drag on empty space);
   - 24 px chevron buttons appear at both ends over an edge fade;

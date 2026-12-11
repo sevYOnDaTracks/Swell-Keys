@@ -38,6 +38,7 @@ public:
     bool isDelayDivisionKnobShown() const noexcept { return delayDivisionKnob != nullptr && delayDivisionKnob->isVisible(); }
     juce::String getDelayReadout() const           { return readoutMain; }
     float getControlsAlpha() const noexcept        { return mix.getAlpha(); }
+    juce::Rectangle<int> getVisualArea() const noexcept { return visualArea; }
     static constexpr int kHeaderHeight = 60;
 
 private:

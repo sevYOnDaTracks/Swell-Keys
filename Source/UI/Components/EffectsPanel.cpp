@@ -153,13 +153,14 @@ void EffectsPanel::resized()
     power.setBounds (header.getX(), header.getCentreY() - 16, 32, 32);
     mode.setBounds (header.getRight() - headerReserve - 170, header.getCentreY() - 16, 170, 32);
 
+    // The picture and the two rows of knobs fill the body: no blank band above or below them.
     auto body = r.reduced (20, 16);
-    const int gridH = 2 * kRowHeight + kRowGap;
-    const int top = body.getY() + juce::jmax (0, (body.getHeight() - gridH) / 2);
-    visualArea = body.removeFromLeft (kVisualWidth).withY (top - 10).withHeight (gridH + 20);
+    const int rowH = juce::jmax (kRowHeight, (body.getHeight() - kRowGap) / 2);
+    const int top = body.getY();
+    visualArea = body.removeFromLeft (kVisualWidth);
     body.removeFromLeft (24);
     const int colW = body.getWidth() / 4;
-    auto cell = [&] (int row, int col) { return juce::Rectangle<int> (body.getX() + colW * col, top + row * (kRowHeight + kRowGap), colW, kRowHeight).reduced (4, 0); };
+    auto cell = [&] (int row, int col) { return juce::Rectangle<int> (body.getX() + colW * col, top + row * (rowH + kRowGap), colW, rowH).reduced (4, 0); };
 
     mix.setBounds (cell (0, 0));
     if (effect == Effect::delay)

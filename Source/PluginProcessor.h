@@ -117,9 +117,9 @@ private:
     void syncPresetModel();                                 // message thread: gives the current model to the presets
     using ParamValues = std::map<juce::String, float>;      // parameter id -> real value
     ParamValues currentValues() const;
-    // State restore: drops PARAM children / values of parameters this build does not have (withdrawn Reverse ids).
-    void dropUnknownParameters (juce::ValueTree& state) const;
-    ParamValues knownValuesOnly (const ParamValues&) const;
+    // State restore: drops the PARAM children / snapshot values of the retired Reverse ids (params::isRetiredId) only.
+    static void dropRetiredParameters (juce::ValueTree& state);
+    static ParamValues withoutRetiredValues (const ParamValues&);
     ParamValues defaultValues() const;
     void applyValues (const ParamValues&);                  // absent ids -> default, host gestures
     static juce::String valuesToJson (const ParamValues&);

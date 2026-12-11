@@ -143,11 +143,6 @@ void SwellKeysEditor::showLibraryPage (bool shouldShow)
 
 void SwellKeysEditor::openModuleEditor (const juce::String& moduleId)
 {
-    if (moduleEditor.isOpen() && moduleEditor.getModuleId() == moduleId)   // a second click closes it
-    {
-        moduleEditor.close();
-        return;
-    }
     if (moduleEditor.open (moduleId) && libraryPage.isVisible()) libraryPage.toFront (false);
 }
 

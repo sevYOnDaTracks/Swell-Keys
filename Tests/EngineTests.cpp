@@ -1552,7 +1552,7 @@ static void takeScreenshots (const juce::File& root, const juce::File& outDir)
     se->refreshNow();
     pumpMessages (300);
     snapshot (*ed, outDir.getChildFile ("rack-detail-reverb.png"));
-    se->openModuleEditor ("reverb");   // a second click closes it
+    se->getModuleEditor().close();
     se->refreshNow();
     pumpMessages (100);
 
