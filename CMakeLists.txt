@@ -54,7 +54,9 @@ option(SWELL_BUILD_TESTS "Build the offline engine tests, the host test and the 
 juce_add_binary_data(SwellKeysAssets SOURCES
     Assets/Branding/swell_logo.png
     Assets/Branding/swell_mark.png
-    Assets/Metadata/display_names.json)
+    Assets/Metadata/display_names.json
+    Resources/Fonts/geist_regular.ttf      # Geist, SIL Open Font License 1.1 (Resources/Fonts/OFL.txt)
+    Resources/Fonts/geist_semibold.ttf)
 
 # Instrument artwork: every image of Resources/Illustrations (found by name at run time, see Source/UI/Illustrations.h:
 # "Category - <category folder>.jpg", "<category folder> - <instrument name>.jpg"). A new image is picked up by the next build.
