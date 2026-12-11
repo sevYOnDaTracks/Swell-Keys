@@ -1,0 +1,45 @@
+name: Build Swell Keys
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Configure Windows
+        if: runner.os == 'Windows'
+        run: cmake -S . -B build -A x64 -DSWELL_COPY_AFTER_BUILD=OFF -DSWELL_BUILD_TESTS=OFF
+      - name: Configure universal Mac
+        if: runner.os == 'macOS'
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64' -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DSWELL_COPY_AFTER_BUILD=OFF -DSWELL_BUILD_TESTS=OFF
+      - run: cmake --build build --config Release --parallel 3
+      # The engine tests need the sample library: they run on the development Mac, not here.
+      - name: Package macOS bundles with executable permissions
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p package
+          cd build/SwellKeys_artefacts/Release
+          ditto -c -k --keepParent VST3 ../../../package/Swell-Keys-macOS-VST3.zip
+          ditto -c -k --keepParent AU ../../../package/Swell-Keys-macOS-AU.zip
+          ditto -c -k --keepParent Standalone ../../../package/Swell-Keys-macOS-Standalone.zip
+      - name: Package Windows binaries
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path package -Force
+          New-Item -ItemType Directory -Path stage -Force
+          Copy-Item -Recurse 'build/SwellKeys_artefacts/Release/VST3/Swell Keys.vst3' stage/
+          Copy-Item 'build/SwellKeys_artefacts/Release/Standalone/Swell Keys.exe' stage/
+          Compress-Archive -Path 'stage/*' -DestinationPath 'package/Swell-Keys-Windows.zip'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Swell-Keys-${{ runner.os }}
+          path: package/*.zip
+          if-no-files-found: error
