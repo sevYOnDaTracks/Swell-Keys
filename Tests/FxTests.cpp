@@ -1,0 +1,1005 @@
+// Swell Keys - tests of the effects (reverb, delay): the engines, the chain and the processor end to end.
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_audio_formats/juce_audio_formats.h>
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+#include "Engine/Effects/EffectsChain.h"
+#include "Utilities/AppPaths.h"
+#include "TestCommon.h"
+#include <numeric>
+
+using namespace swellkeys;
+using namespace swellkeys::fx;
+
+namespace
+{
+struct Stereo
+{
+    std::vector<float> l, r;
+    explicit Stereo (size_t n = 0) : l (n, 0.0f), r (n, 0.0f) {}
+    size_t size() const { return l.size(); }
+};
+
+// Processes 'in' through the chain in blocks; 'blockFor' gives the size of each block (any size, 1 .. n).
+Stereo run (EffectsChain& chain, const Stereo& in, std::function<FxSettings (size_t pos)> settingsAt, std::function<int (size_t)> blockFor = {})
+{
+    Stereo out = in;
+    size_t pos = 0;
+    while (pos < in.size())
+    {
+        const int want = blockFor ? blockFor (pos) : 256;
+        const int n = (int) std::min<size_t> ((size_t) juce::jmax (1, want), in.size() - pos);
+        chain.process (out.l.data() + pos, out.r.data() + pos, n, settingsAt (pos));
+        pos += (size_t) n;
+    }
+    return out;
+}
+
+Stereo run (EffectsChain& chain, const Stereo& in, const FxSettings& s, int block = 256)
+{
+    return run (chain, in, [&] (size_t) { return s; }, [block] (size_t) { return block; });
+}
+
+// An effect that wakes up fades its input in over 20 ms: measurements start once it is fully on.
+void prime (EffectsChain& chain, const FxSettings& s, double sr)
+{
+    Stereo silence ((size_t) (0.04 * sr));
+    run (chain, silence, s, 64);
+}
+
+Stereo impulse (double sr, double seconds, float amp = 1.0f)
+{
+    Stereo s ((size_t) (sr * seconds));
+    s.l[0] = s.r[0] = amp;
+    return s;
+}
+
+Stereo sine (double sr, double seconds, double hz, float amp)
+{
+    Stereo s ((size_t) (sr * seconds));
+    for (size_t i = 0; i < s.size(); ++i) s.l[i] = s.r[i] = amp * (float) std::sin (juce::MathConstants<double>::twoPi * hz * (double) i / sr);
+    return s;
+}
+
+Stereo noise (double sr, double seconds, float amp, int seed = 1)
+{
+    juce::Random rnd (seed);
+    Stereo s ((size_t) (sr * seconds));
+    for (size_t i = 0; i < s.size(); ++i) { s.l[i] = amp * (rnd.nextFloat() * 2.0f - 1.0f); s.r[i] = amp * (rnd.nextFloat() * 2.0f - 1.0f); }
+    return s;
+}
+
+bool allFinite (const Stereo& s)
+{
+    for (size_t i = 0; i < s.size(); ++i) if (! std::isfinite (s.l[i]) || ! std::isfinite (s.r[i])) return false;
+    return true;
+}
+
+float peak (const std::vector<float>& v, size_t from = 0, size_t to = SIZE_MAX)
+{
+    float p = 0.0f;
+    for (size_t i = from; i < std::min (to, v.size()); ++i) p = std::max (p, std::abs (v[i]));
+    return p;
+}
+
+float peak (const Stereo& s, size_t from = 0, size_t to = SIZE_MAX) { return std::max (peak (s.l, from, to), peak (s.r, from, to)); }
+
+double energy (const std::vector<float>& v, size_t from, size_t to)
+{
+    double e = 0.0;
+    for (size_t i = from; i < std::min (to, v.size()); ++i) e += (double) v[i] * v[i];
+    return e;
+}
+
+double energy (const Stereo& s, size_t from, size_t to) { return energy (s.l, from, to) + energy (s.r, from, to); }
+
+float maxStep (const std::vector<float>& v, size_t from = 1, size_t to = SIZE_MAX)
+{
+    float m = 0.0f;
+    for (size_t i = std::max<size_t> (1, from); i < std::min (to, v.size()); ++i) m = std::max (m, std::abs (v[i] - v[i - 1]));
+    return m;
+}
+
+// RBJ band-pass (constant 0 dB peak gain), used to measure the reverb in one band.
+std::vector<float> bandPass (const std::vector<float>& x, double sr, double hz, double q)
+{
+    const double w = juce::MathConstants<double>::twoPi * hz / sr, alpha = std::sin (w) / (2.0 * q), a0 = 1.0 + alpha;
+    const double b0 = alpha / a0, b2 = -alpha / a0, a1 = -2.0 * std::cos (w) / a0, a2 = (1.0 - alpha) / a0;
+    std::vector<float> y (x.size());
+    double x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+    for (size_t i = 0; i < x.size(); ++i)
+    {
+        const double v = b0 * x[i] + b2 * x2 - a1 * y1 - a2 * y2;
+        x2 = x1; x1 = x[i]; y2 = y1; y1 = v;
+        y[i] = (float) v;
+    }
+    return y;
+}
+
+// RT60 from the Schroeder decay curve of the 1 kHz octave band (T20: -5 .. -25 dB, extrapolated to 60 dB).
+double rt60 (const Stereo& ir, double sr)
+{
+    const auto l = bandPass (ir.l, sr, 1000.0, 1.41), r = bandPass (ir.r, sr, 1000.0, 1.41);
+    std::vector<double> edc (l.size() + 1, 0.0);
+    for (size_t i = l.size(); i-- > 0;) edc[i] = edc[i + 1] + (double) l[i] * l[i] + (double) r[i] * r[i];
+    if (edc[0] <= 0.0) return 0.0;
+    size_t i5 = 0, i25 = 0;
+    for (size_t i = 0; i < l.size(); ++i)
+    {
+        const double db = 10.0 * std::log10 (edc[i] / edc[0] + 1e-300);
+        if (i5 == 0 && db <= -5.0) i5 = i;
+        if (db <= -25.0) { i25 = i; break; }
+    }
+    if (i25 <= i5) return 0.0;
+    return 3.0 * (double) (i25 - i5) / sr;
+}
+
+// Sample index where the signal first exceeds 'fraction' of its peak.
+size_t onset (const Stereo& s, float fraction = 1.0e-3f)
+{
+    const float th = peak (s) * fraction;
+    for (size_t i = 0; i < s.size(); ++i) if (std::abs (s.l[i]) > th || std::abs (s.r[i]) > th) return i;
+    return s.size();
+}
+
+double correlation (const std::vector<float>& a, const std::vector<float>& b, size_t from, size_t to)
+{
+    double ab = 0, aa = 0, bb = 0;
+    for (size_t i = from; i < std::min (to, a.size()); ++i) { ab += (double) a[i] * b[i]; aa += (double) a[i] * a[i]; bb += (double) b[i] * b[i]; }
+    return ab / std::sqrt (aa * bb + 1e-300);
+}
+
+// Share of the energy above ~4 kHz (first-order high-pass) in [from, to).
+double highShare (const Stereo& s, double sr, size_t from, size_t to)
+{
+    const double a = std::exp (-juce::MathConstants<double>::twoPi * 4000.0 / sr);
+    double hi = 0, all = 0;
+    for (const auto* v : { &s.l, &s.r })
+    {
+        double lp = 0;
+        for (size_t i = 0; i < std::min (to, v->size()); ++i)
+        {
+            lp = (1.0 - a) * (*v)[i] + a * lp;
+            if (i < from) continue;
+            const double h = (*v)[i] - lp;
+            hi += h * h;
+            all += (double) (*v)[i] * (*v)[i];
+        }
+    }
+    return hi / (all + 1e-300);
+}
+
+FxSettings reverbOnly (int algorithm, float length, float mix = 1.0f)
+{
+    FxSettings s;
+    s.reverbOn = true;
+    s.reverbMix = mix;
+    s.reverb.algorithm = algorithm;
+    s.reverb.lengthSeconds = length;
+    s.reverb.predelayMs = 0.0f;
+    return s;
+}
+
+FxSettings delayOnly (float seconds, float feedback, int mode, float mix = 1.0f)
+{
+    FxSettings s;
+    s.delayOn = true;
+    s.delayMix = mix;
+    s.delay.timeSeconds = seconds;
+    s.delay.feedback = feedback;
+    s.delay.lowCut = 20.0f;
+    s.delay.highCut = 20000.0f;
+    s.delay.mode = mode;
+    s.delay.width = 1.0f;
+    return s;
+}
+
+Stereo reverbIR (const FxSettings& s, double sr, double seconds)
+{
+    EffectsChain chain;
+    chain.prepare (sr);
+    prime (chain, s, sr);
+    return run (chain, impulse (sr, seconds), s);
+}
+
+bool waitUntil (std::function<bool()> cond, int ms)
+{
+    const auto end = juce::Time::getMillisecondCounter() + (juce::uint32) ms;
+    while (! cond())
+    {
+        if (juce::Time::getMillisecondCounter() > end) return false;
+        pumpMessages (10);
+    }
+    return true;
+}
+
+bool writeTone (const juce::File& f, int midiNote, double seconds)
+{
+    f.getParentDirectory().createDirectory();
+    f.deleteFile();
+    std::unique_ptr<juce::OutputStream> out = f.createOutputStream();
+    if (out == nullptr) return false;
+    juce::WavAudioFormat wav;
+    auto writer = wav.createWriterFor (out, juce::AudioFormatWriterOptions().withSampleRate (48000.0).withNumChannels (2).withBitsPerSample (16));
+    if (writer == nullptr) return false;
+    const int n = (int) (seconds * 48000.0);
+    juce::AudioBuffer<float> b (2, n);
+    const double hz = 440.0 * std::pow (2.0, (midiNote - 69) / 12.0);
+    for (int i = 0; i < n; ++i)
+    {
+        const auto v = 0.4f * (float) std::sin (juce::MathConstants<double>::twoPi * hz * i / 48000.0);
+        b.setSample (0, i, v); b.setSample (1, i, v);
+    }
+    return writer->writeFromAudioSampleBuffer (b, 0, n);
+}
+
+class FixedPlayHead : public juce::AudioPlayHead
+{
+public:
+    juce::Optional<double> bpm;
+    bool playing = true;
+    juce::Optional<PositionInfo> getPosition() const override
+    {
+        PositionInfo info;
+        if (bpm.hasValue()) info.setBpm (*bpm);
+        info.setIsPlaying (playing);
+        return info;
+    }
+};
+
+void setParam (SwellKeysProcessor& p, const char* id, float realValue)
+{
+    auto* prm = p.apvts.getParameter (id);
+    prm->setValueNotifyingHost (prm->convertTo0to1 (realValue));
+}
+
+float param (SwellKeysProcessor& p, const char* id) { return p.apvts.getRawParameterValue (id)->load(); }
+
+Stereo renderProc (SwellKeysProcessor& p, std::vector<std::pair<int, juce::MidiMessage>> events, int total, int block, int channels = 2)
+{
+    Stereo out ((size_t) total);
+    juce::AudioBuffer<float> buf (channels, block);
+    for (int pos = 0; pos < total; pos += block)
+    {
+        const int n = juce::jmin (block, total - pos);
+        buf.setSize (channels, n, false, false, true);
+        juce::MidiBuffer midi;
+        for (auto& [t, m] : events) if (t >= pos && t < pos + n) midi.addEvent (m, t - pos);
+        p.processBlock (buf, midi);
+        std::copy (buf.getReadPointer (0), buf.getReadPointer (0) + n, out.l.begin() + pos);
+        std::copy (buf.getReadPointer (channels > 1 ? 1 : 0), buf.getReadPointer (channels > 1 ? 1 : 0) + n, out.r.begin() + pos);
+    }
+    return out;
+}
+
+//==============================================================================
+void testBypassAndMix()
+{
+    section ("Effects: off is bit-exact dry, mix 0 is dry");
+    const double sr = 48000.0;
+    const auto in = noise (sr, 2.0, 0.5f, 7);
+    juce::Random rnd (3);
+    {
+        EffectsChain chain;
+        chain.prepare (sr);
+        FxSettings off;   // both off (the defaults)
+        const auto out = run (chain, in, [&] (size_t) { return off; }, [&] (size_t) { return 1 + rnd.nextInt (1500); });
+        check (out.l == in.l && out.r == in.r && ! chain.isReverbRunning() && ! chain.isDelayRunning(), "both effects off: output bit-exact, random block sizes");
+    }
+    {
+        EffectsChain chain;
+        chain.prepare (sr);
+        FxSettings s = reverbOnly (1, 2.2f, 0.0f);
+        s.delayOn = true;
+        s.delayMix = 0.0f;
+        const auto out = run (chain, in, s, 333);
+        check (out.l == in.l && out.r == in.r && chain.isReverbRunning() && chain.isDelayRunning(), "both effects on at mix 0: output bit-exact dry");
+    }
+    {
+        // Mono output: the effects run in stereo and fold back; off stays bit-exact.
+        EffectsChain chain;
+        chain.prepare (sr);
+        auto mono = in.l;
+        chain.process (mono.data(), nullptr, (int) mono.size(), FxSettings {});
+        check (mono == in.l, "mono output, effects off: bit-exact");
+        FxSettings s = reverbOnly (0, 1.0f, 0.3f);
+        chain.process (mono.data(), nullptr, (int) mono.size(), s);
+        bool finite = true;
+        for (auto v : mono) finite &= std::isfinite (v);
+        check (finite && mono != in.l, "mono output, reverb on: processed and finite");
+    }
+    {
+        // After the effect is switched off and its tail is gone, it sleeps: bit-exact again, no processing.
+        EffectsChain chain;
+        chain.prepare (sr);
+        auto s = reverbOnly (1, 1.0f, 0.3f);
+        s.delayOn = true;
+        s.delay.timeSeconds = 0.2f;
+        run (chain, noise (sr, 1.0, 0.5f, 9), s);
+        FxSettings off;
+        Stereo silence ((size_t) (sr * 8.0));
+        run (chain, silence, off);
+        const bool asleep = ! chain.isReverbRunning() && ! chain.isDelayRunning();
+        const auto out = run (chain, in, off, 512);
+        check (asleep && out.l == in.l && out.r == in.r, "switched off: the tails ring out, then both effects sleep and the output is bit-exact again");
+    }
+}
+
+void testReverbImpulses()
+{
+    section ("Reverb: impulse responses of the five algorithms");
+    const double sr = 48000.0;
+    struct Features { double c50, onsetMs, high, rt, buildMs; };
+    std::vector<Features> features;
+    for (int a = 0; a < kReverbAlgorithmCount; ++a)
+    {
+        const juce::String name = reverbAlgorithmName (a);
+        auto s = reverbOnly (a, 2.2f);
+        const auto ir = reverbIR (s, sr, 4.5);
+        const size_t q = (size_t) (0.25 * sr);
+        const double first = energy (ir, 0, q), last = energy (ir, ir.size() - q, ir.size());
+        check (allFinite (ir) && first > 0.0 && 10.0 * std::log10 (last / first) < -40.0, name + ": finite, decays (last 250 ms vs first 250 ms)",
+               juce::String (10.0 * std::log10 (last / first + 1e-300), 1) + " dB");
+        const double corr = correlation (ir.l, ir.r, (size_t) (0.05 * sr), (size_t) (1.5 * sr));
+        check (std::abs (corr) < 0.5, name + ": left and right decorrelated (width 100 %)", "correlation " + juce::String (corr, 3));
+        auto mono = s;
+        mono.reverb.width = 0.0f;
+        const auto irMono = reverbIR (mono, sr, 1.0);
+        check (irMono.l == irMono.r && peak (irMono) > 0.0f, name + ": width 0 gives an exactly mono reverb");
+
+        // Length -> measured RT60 (1 kHz octave band, T20).
+        juce::String detail;
+        bool follows = true;
+        for (float len : { 1.0f, 2.2f, 4.0f })
+        {
+            const auto irL = reverbIR (reverbOnly (a, len), sr, len * 1.6 + 0.6);
+            const double t = rt60 (irL, sr);
+            follows &= t > len * 0.75 && t < len * 1.25;
+            detail << "Length " << juce::String (len, 1) << " s -> RT60 " << juce::String (t, 2) << " s; ";
+        }
+        check (follows, name + ": measured RT60 follows Length within 25 %", detail);
+
+        Features f;
+        const size_t c50 = (size_t) (0.05 * sr);
+        f.c50 = 10.0 * std::log10 (energy (ir, 0, c50) / (energy (ir, c50, ir.size()) + 1e-300));
+        f.onsetMs = 1000.0 * (double) onset (ir) / sr;
+        f.high = highShare (ir, sr, (size_t) (0.1 * sr), (size_t) (1.0 * sr));
+        f.rt = rt60 (ir, sr);
+        {
+            // Build-up: where the 5 ms energy envelope peaks (diffuse spaces swell, plates and rooms hit at once).
+            const size_t w = (size_t) (0.005 * sr);
+            double best = 0.0;
+            f.buildMs = 0.0;
+            for (size_t i = 0; i + w < (size_t) (0.3 * sr); i += w / 2)
+                if (const double e = energy (ir, i, i + w); e > best) { best = e; f.buildMs = 1000.0 * (double) i / sr; }
+        }
+        features.push_back (f);
+        std::cout << "         " << name << ": C50 " << juce::String (f.c50, 1) << " dB, first arrival " << juce::String (f.onsetMs, 2)
+                  << " ms, energy above 4 kHz " << juce::String (100.0 * f.high, 1) << " %, envelope peak at " << juce::String (f.buildMs, 1) << " ms, RT60 " << juce::String (f.rt, 2) << " s" << std::endl;
+    }
+    {
+        // Level: fully wet, every algorithm sits close to the dry level and close to the others (no jump when switching).
+        juce::String detail;
+        float lo = 100.0f, hi = -100.0f;
+        const auto in = bandPass (noise (sr, 3.0, 0.5f, 3).l, sr, 800.0, 0.3);
+        Stereo src (in.size());
+        src.l = in; src.r = in;
+        const double dryRms = std::sqrt (energy (src, (size_t) sr, (size_t) (3.0 * sr)) / (4.0 * sr));
+        for (int a = 0; a < kReverbAlgorithmCount; ++a)
+        {
+            EffectsChain chain;
+            chain.prepare (sr);
+            const auto out = run (chain, src, reverbOnly (a, 2.2f));
+            const double wetRms = std::sqrt (energy (out, (size_t) sr, (size_t) (3.0 * sr)) / (4.0 * sr));
+            const float db = juce::Decibels::gainToDecibels ((float) (wetRms / dryRms));
+            lo = std::min (lo, db); hi = std::max (hi, db);
+            detail << reverbAlgorithmName (a) << " " << juce::String (db, 1) << " dB; ";
+        }
+        check (lo > -9.0f && hi < 3.0f && hi - lo < 4.0f, "fully wet level vs dry (band-limited noise): within -9 .. +3 dB, algorithms within 4 dB of each other", detail);
+    }
+    // Five real configurations: every pair differs clearly in clarity (C50), first arrival or brightness.
+    bool distinct = true;
+    juce::String worst;
+    for (size_t i = 0; i < features.size(); ++i)
+        for (size_t j = i + 1; j < features.size(); ++j)
+        {
+            const auto& x = features[i];
+            const auto& y = features[j];
+            const bool differs = std::abs (x.c50 - y.c50) > 1.5 || std::abs (x.onsetMs - y.onsetMs) > 2.0 || std::abs (x.high - y.high) > 0.25 * std::max (x.high, y.high)
+                                 || std::abs (x.buildMs - y.buildMs) > 5.0;
+            if (! differs) { distinct = false; worst << reverbAlgorithmName ((int) i) << " / " << reverbAlgorithmName ((int) j) << " "; }
+        }
+    check (distinct, "the five algorithms are measurably different (C50 > 1.5 dB, first arrival > 2 ms, HF share > 25 % or envelope peak > 5 ms apart)", worst);
+}
+
+void testReverbControls()
+{
+    section ("Reverb: pre-delay, damping, tone, size, HQ");
+    const double sr = 48000.0;
+    for (int a : { 1, 2 })
+    {
+        auto s = reverbOnly (a, 1.5f);
+        const auto ir0 = reverbIR (s, sr, 1.0);
+        s.reverb.predelayMs = 80.0f;
+        const auto ir80 = reverbIR (s, sr, 1.0);
+        const double shift = 1000.0 * ((double) onset (ir80) - (double) onset (ir0)) / sr;
+        check (std::abs (shift - 80.0) < 1.0, juce::String (reverbAlgorithmName (a)) + ": pre-delay 80 ms measured", juce::String (shift, 2) + " ms later");
+    }
+    {
+        auto s = reverbOnly (1, 2.0f);
+        s.reverb.damping = 0.0f;
+        const auto bright = reverbIR (s, sr, 1.5);
+        s.reverb.damping = 1.0f;
+        const auto damped = reverbIR (s, sr, 1.5);
+        const double a = highShare (bright, sr, (size_t) (0.2 * sr), (size_t) (1.2 * sr)), b = highShare (damped, sr, (size_t) (0.2 * sr), (size_t) (1.2 * sr));
+        check (b < a * 0.5, "Damping 100 % removes high frequencies from the tail (vs 0 %)",
+               juce::String (100.0 * a, 2) + " % -> " + juce::String (100.0 * b, 2) + " % of the energy above 4 kHz");
+    }
+    {
+        auto s = reverbOnly (2, 2.0f);
+        s.reverb.tone = 1.0f;
+        const auto bright = reverbIR (s, sr, 1.5);
+        s.reverb.tone = 0.0f;
+        const auto dark = reverbIR (s, sr, 1.5);
+        const double a = highShare (bright, sr, (size_t) (0.02 * sr), (size_t) (1.0 * sr)), b = highShare (dark, sr, (size_t) (0.02 * sr), (size_t) (1.0 * sr));
+        check (b < a * 0.5, "Tone 0 % is darker than Tone 100 %", juce::String (100.0 * a, 2) + " % -> " + juce::String (100.0 * b, 2) + " % above 4 kHz");
+    }
+    {
+        // Size: a bigger space stretches its reflections and its delay lines. Plate (no reflections): the network's
+        // first arrival comes later; Room: its reflections spread over a longer time (less of the first 60 ms of energy
+        // arrives in the first 15 ms).
+        auto s = reverbOnly (2, 1.5f);
+        s.reverb.size = 0.0f;
+        const auto smallPlate = reverbIR (s, sr, 1.0);
+        s.reverb.size = 1.0f;
+        const auto bigPlate = reverbIR (s, sr, 1.0);
+        const double shift = 1000.0 * ((double) onset (bigPlate) - (double) onset (smallPlate)) / sr;
+        // Every algorithm with reflections: the reflection pattern stretches, so fewer strong reflections (above -20 dB of
+        // the strongest) arrive in the first 25 ms.
+        auto t95 = [sr] (const Stereo& ir)
+        {
+            const float th = peak (ir) * 0.1f;
+            int count = 0;
+            for (size_t i = 0; i < (size_t) (0.025 * sr); ++i) count += (std::abs (ir.l[i]) > th) + (std::abs (ir.r[i]) > th);
+            return (double) count;
+        };
+        juce::String detail = "Plate first arrival +" + juce::String (shift, 1) + " ms;";
+        bool stretches = shift > 4.0;
+        for (int a : { 0, 1, 3, 4 })
+        {
+            s = reverbOnly (a, 1.5f);
+            s.reverb.size = 0.0f;
+            const double tSmall = t95 (reverbIR (s, sr, 0.2));
+            s.reverb.size = 1.0f;
+            const double tBig = t95 (reverbIR (s, sr, 0.2));
+            stretches &= tBig < tSmall * 0.8;
+            detail << " " << reverbAlgorithmName (a) << " " << juce::String ((int) tSmall) << " -> " << juce::String ((int) tBig) << ";";
+        }
+        check (stretches, "Size 0 -> 100 %: the space gets bigger (later first arrival; fewer strong samples in the first 25 ms)", detail);
+    }
+    {
+        auto s = reverbOnly (1, 3.0f);
+        const auto normal = reverbIR (s, sr, 6.0);
+        s.reverb.hq = true;
+        const auto hq = reverbIR (s, sr, 6.0);
+        float diff = 0.0f;
+        for (size_t i = 0; i < hq.size(); ++i) diff = std::max (diff, std::abs (hq.l[i] - normal.l[i]));
+        const size_t q = (size_t) (0.25 * sr);
+        const double decay = 10.0 * std::log10 (energy (hq, hq.size() - q, hq.size()) / energy (hq, 0, q) + 1e-300);
+        const double rtHq = rt60 (reverbIR (s, sr, 5.4), sr);
+        check (diff > 1.0e-3f && allFinite (hq) && decay < -40.0 && rtHq > 3.0 * 0.75 && rtHq < 3.0 * 1.25,
+               "HQ changes the sound, stays stable and keeps the length",
+               "max difference " + juce::String (diff, 4) + ", end vs start " + juce::String (decay, 1) + " dB, RT60 " + juce::String (rtHq, 2) + " s (Length 3 s)");
+    }
+    {
+        // Every algorithm at the longest length, fed full-scale noise for 20 s: bounded.
+        bool ok = true;
+        float pk = 0.0f;
+        for (int a = 0; a < kReverbAlgorithmCount; ++a)
+            for (bool hq : { false, true })
+            {
+                EffectsChain chain;
+                chain.prepare (sr);
+                auto s = reverbOnly (a, 12.0f);
+                s.reverb.hq = hq;
+                s.reverb.damping = 0.0f;
+                s.reverb.tone = 1.0f;
+                s.reverb.width = 1.5f;
+                const auto out = run (chain, noise (sr, 20.0, 1.0f, a + 1), s, 512);
+                ok &= allFinite (out);
+                pk = std::max (pk, peak (out));
+            }
+        check (ok && pk < 8.0f, "Length 12 s, no damping, 20 s of full-scale noise, every algorithm and HQ: finite and bounded", "peak " + juce::String (pk, 2));
+    }
+    {
+        // Pre-delay and size swept while a tone rings: no jump.
+        EffectsChain chain;
+        chain.prepare (sr);
+        const auto in = sine (sr, 3.0, 220.0, 0.5f);
+        auto s = reverbOnly (1, 2.0f, 0.5f);
+        const auto out = run (chain, in, [&] (size_t pos)
+        {
+            auto x = s;
+            const float t = (float) pos / (float) in.size();
+            x.reverb.predelayMs = t < 0.5f ? 0.0f : ReverbEngine::kMaxPredelayMs;
+            x.reverb.size = t < 0.3f ? 0.0f : 1.0f;
+            return x;
+        }, [] (size_t) { return 64; });
+        const float dryStep = maxStep (in.l), step = std::max (maxStep (out.l, (size_t) (0.1 * sr)), maxStep (out.r, (size_t) (0.1 * sr)));
+        check (step < dryStep * 3.0f, "pre-delay 0 -> 250 ms and size 0 -> 100 % jumps while playing: no click", "max step " + juce::String (step, 4) + " (dry " + juce::String (dryStep, 4) + ")");
+    }
+}
+
+void testDelay()
+{
+    section ("Delay: timing, sync, feedback, routing, filters, glide");
+    const double sr = 48000.0;
+    auto firstEchoMs = [sr] (float seconds) -> double
+    {
+        EffectsChain chain;
+        chain.prepare (sr);
+        prime (chain, delayOnly (seconds, 0.0f, (int) DelayMode::stereo), sr);
+        const auto out = run (chain, impulse (sr, seconds + 0.3), delayOnly (seconds, 0.0f, (int) DelayMode::stereo));
+        size_t at = 0;
+        float best = 0.0f;
+        for (size_t i = 0; i < out.size(); ++i) if (std::abs (out.l[i]) > best) { best = std::abs (out.l[i]); at = i; }
+        return 1000.0 * (double) at / sr;
+    };
+    {
+        const double ms = firstEchoMs (0.25f);
+        check (std::abs (ms - 250.0) < 0.5, "Time 250 ms: first echo at 250 ms", juce::String (ms, 2) + " ms");
+    }
+    struct SyncCase { double bpm; const char* div; double expectMs; };
+    for (auto c : { SyncCase { 120, "1/4", 500.0 }, SyncCase { 120, "1/8D", 375.0 }, SyncCase { 120, "1/8T", 1000.0 / 6.0 },
+                    SyncCase { 90, "1/4", 2000.0 / 3.0 }, SyncCase { 90, "1/8D", 500.0 }, SyncCase { 90, "1/8T", 2000.0 / 9.0 } })
+    {
+        int index = -1;
+        for (int i = 0; i < (int) kDivisions.size(); ++i) if (juce::String (kDivisions[(size_t) i].name) == c.div) index = i;
+        const float seconds = delaySecondsFor (true, index, 999.0f, c.bpm);
+        const double ms = firstEchoMs (seconds);
+        check (index >= 0 && std::abs (seconds * 1000.0 - c.expectMs) < 0.01 && std::abs (ms - c.expectMs) < 0.5,
+               juce::String ("Sync ") + c.div + " at " + juce::String (c.bpm, 0) + " BPM: first echo at " + juce::String (c.expectMs, 1) + " ms",
+               juce::String (ms, 2) + " ms");
+    }
+    check (std::abs (delaySecondsFor (true, 11, 0.0f, 0.0) - 0.5f) < 1e-6f && std::abs (delaySecondsFor (false, 11, 250.0f, 90.0) - 0.25f) < 1e-6f,
+           "unknown tempo falls back to 120 BPM; Sync off uses the Time in ms");
+    {
+        // Feedback: each repeat of a 1 kHz burst is 'feedback' times the previous one.
+        Stereo in ((size_t) (sr * 1.2));
+        const int len = (int) (0.005 * sr);
+        for (int i = 0; i < len; ++i)
+        {
+            const float w = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) i / (float) len);
+            in.l[(size_t) i] = in.r[(size_t) i] = 0.25f * w * (float) std::sin (juce::MathConstants<double>::twoPi * 1000.0 * i / sr);
+        }
+        EffectsChain chain;
+        chain.prepare (sr);
+        prime (chain, delayOnly (0.2f, 0.5f, (int) DelayMode::stereo), sr);
+        const auto out = run (chain, in, delayOnly (0.2f, 0.5f, (int) DelayMode::stereo));
+        juce::String detail;
+        bool ok = true;
+        double prev = 0;
+        for (int k = 1; k <= 4; ++k)
+        {
+            const size_t from = (size_t) ((0.2 * k - 0.01) * sr), to = (size_t) ((0.2 * k + 0.03) * sr);
+            const double rms = std::sqrt (energy (out.l, from, to));
+            if (k > 1) { const double ratio = rms / prev; ok &= std::abs (ratio - 0.5) < 0.03; detail << juce::String (ratio, 3) << " "; }
+            prev = rms;
+        }
+        check (ok, "Feedback 50 %: every repeat is half the previous one (within 0.03)", "ratios " + detail);
+    }
+    {
+        EffectsChain chain;
+        chain.prepare (sr);
+        prime (chain, delayOnly (0.1f, 0.6f, (int) DelayMode::pingPong), sr);
+        const auto out = run (chain, impulse (sr, 0.5), delayOnly (0.1f, 0.6f, (int) DelayMode::pingPong));
+        bool alternates = true;
+        juce::String detail;
+        for (int k = 1; k <= 4; ++k)
+        {
+            const size_t from = (size_t) ((0.1 * k - 0.005) * sr), to = (size_t) ((0.1 * k + 0.005) * sr);
+            const double el = energy (out.l, from, to), er = energy (out.r, from, to);
+            const bool left = (k % 2) == 1;
+            alternates &= left ? el > 100.0 * er : er > 100.0 * el;
+            detail << (el > er ? "L " : "R ");
+        }
+        check (alternates, "Ping-Pong: the repeats alternate left / right", detail.trim());
+        EffectsChain mono;
+        mono.prepare (sr);
+        prime (mono, delayOnly (0.1f, 0.4f, (int) DelayMode::mono), sr);
+        const auto m = run (mono, noise (sr, 0.6, 0.3f, 4), delayOnly (0.1f, 0.4f, (int) DelayMode::mono));
+        check (m.l == m.r, "Mono mode: both sides identical");
+        auto narrow = delayOnly (0.1f, 0.6f, (int) DelayMode::pingPong);
+        narrow.delay.width = 0.0f;
+        EffectsChain c2;
+        c2.prepare (sr);
+        prime (c2, narrow, sr);
+        const auto n = run (c2, impulse (sr, 0.5), narrow);
+        check (n.l == n.r, "Ping-Pong with Width 0: centred echoes");
+    }
+    {
+        auto echoLevel = [sr] (double hz, float lowCut, float highCut)
+        {
+            EffectsChain chain;
+            chain.prepare (sr);
+            auto s = delayOnly (0.2f, 0.0f, (int) DelayMode::stereo);
+            s.delay.lowCut = lowCut;
+            s.delay.highCut = highCut;
+            const auto out = run (chain, sine (sr, 0.6, hz, 0.25f), s);
+            return peak (out.l, (size_t) (0.4 * sr), (size_t) (0.6 * sr));
+        };
+        const float lowOpen = echoLevel (100.0, 20.0f, 20000.0f), lowCut = echoLevel (100.0, 1000.0f, 20000.0f);
+        const float highOpen = echoLevel (8000.0, 20.0f, 20000.0f), highCut = echoLevel (8000.0, 20.0f, 1500.0f);
+        check (lowCut < lowOpen * 0.05f, "Low Cut 1 kHz removes a 100 Hz tone from the echoes", juce::String (juce::Decibels::gainToDecibels (lowCut / lowOpen), 1) + " dB");
+        check (highCut < highOpen * 0.1f, "High Cut 1.5 kHz removes an 8 kHz tone from the echoes", juce::String (juce::Decibels::gainToDecibels (highCut / highOpen), 1) + " dB");
+        // Inside the loop: each repeat is filtered again (the second echo loses more than the first).
+        EffectsChain chain;
+        chain.prepare (sr);
+        auto s = delayOnly (0.1f, 0.8f, (int) DelayMode::stereo);
+        s.delay.highCut = 3000.0f;
+        prime (chain, s, sr);
+        Stereo burst ((size_t) (0.5 * sr));
+        const auto nz = noise (sr, 0.05, 0.3f, 2);
+        std::copy (nz.l.begin(), nz.l.end(), burst.l.begin());
+        std::copy (nz.r.begin(), nz.r.end(), burst.r.begin());
+        const auto out = run (chain, burst, s);
+        const double h1 = highShare (out, sr, (size_t) (0.1 * sr), (size_t) (0.15 * sr)), h3 = highShare (out, sr, (size_t) (0.3 * sr), (size_t) (0.35 * sr));
+        check (h3 < h1 * 0.7, "the filters are inside the feedback loop (every repeat gets darker)", juce::String (100 * h1, 2) + " % -> " + juce::String (100 * h3, 2) + " % above 4 kHz");
+    }
+    {
+        // Time change while a tone plays: the read head glides (bounded speed), no step.
+        EffectsChain chain;
+        chain.prepare (sr);
+        const auto in = sine (sr, 4.0, 440.0, 0.5f);
+        const auto out = run (chain, in, [&] (size_t pos)
+        {
+            const double t = (double) pos / sr;
+            return delayOnly (t < 1.0 ? 0.3f : t < 2.5 ? 0.5f : 0.12f, 0.0f, (int) DelayMode::stereo);
+        }, [] (size_t) { return 128; });
+        // The glide speed is capped at 0.75 sample per sample: the echo's pitch stays within 0.25x .. 1.75x.
+        const float dryStep = maxStep (in.l), step = std::max (maxStep (out.l, (size_t) (0.31 * sr)), maxStep (out.r, (size_t) (0.31 * sr)));
+        check (step < dryStep * 1.9f, "Time 300 -> 500 -> 120 ms while playing: glides without crackle (max step < 1.9x the input's)",
+               "max step " + juce::String (step, 4) + ", input " + juce::String (dryStep, 4));
+    }
+    {
+        bool ok = true;
+        float pk = 0.0f;
+        for (int mode = 0; mode < 3; ++mode)
+        {
+            EffectsChain chain;
+            chain.prepare (sr);
+            const auto out = run (chain, noise (sr, 60.0, 1.0f, 11 + mode), delayOnly (0.05f + 0.1f * (float) mode, kMaxFeedback, mode), 480);
+            ok &= allFinite (out);
+            pk = std::max (pk, peak (out));
+        }
+        check (ok && pk < 4.0f, "Feedback at maximum, 60 s of full-scale noise, every mode: finite and bounded", "peak " + juce::String (pk, 2));
+    }
+}
+
+void testChainDynamics()
+{
+    section ("Effects chain: switching, automation, sample rates, CPU");
+    {
+        const double sr = 48000.0;
+        EffectsChain chain;
+        chain.prepare (sr);
+        const auto in = sine (sr, 4.0, 220.0, 0.5f);
+        auto base = reverbOnly (1, 2.0f, 0.35f);
+        base.delayMix = 0.3f;
+        base.delay.timeSeconds = 0.25f;
+        base.delay.feedback = 0.4f;
+        const auto out = run (chain, in, [&] (size_t pos)
+        {
+            auto s = base;
+            const int phase = (int) ((double) pos / (0.3 * sr));
+            s.reverbOn = phase % 2 == 0;
+            s.delayOn = (phase / 2) % 2 == 0;
+            return s;
+        }, [] (size_t) { return 100; });
+        const float dryStep = maxStep (in.l), step = std::max (maxStep (out.l), maxStep (out.r));
+        check (allFinite (out) && step < dryStep * 3.0f, "reverb and delay toggled every 300 ms while a tone plays: no click (max step < 3x the dry signal's)",
+               "max step " + juce::String (step, 4) + ", dry " + juce::String (dryStep, 4));
+    }
+    {
+        // Automation of every effect setting at once, random block sizes (1 .. 2048 samples), random switching.
+        const double sr = 48000.0;
+        EffectsChain chain;
+        chain.prepare (sr);
+        juce::Random rnd (42);
+        FxSettings s;
+        const auto in = noise (sr, 30.0, 0.5f, 5);
+        size_t nextChange = 0;
+        const auto out = run (chain, in, [&] (size_t pos)
+        {
+            if (pos >= nextChange)
+            {
+                nextChange = pos + (size_t) rnd.nextInt (4000);
+                s.reverbOn = rnd.nextFloat() < 0.8f;
+                s.delayOn = rnd.nextFloat() < 0.8f;
+                s.reverbMix = rnd.nextFloat();
+                s.delayMix = rnd.nextFloat();
+                s.reverb.algorithm = rnd.nextInt (kReverbAlgorithmCount);
+                s.reverb.lengthSeconds = 0.3f + rnd.nextFloat() * 11.7f;
+                s.reverb.tone = rnd.nextFloat();
+                s.reverb.predelayMs = rnd.nextFloat() * ReverbEngine::kMaxPredelayMs;
+                s.reverb.size = rnd.nextFloat();
+                s.reverb.damping = rnd.nextFloat();
+                s.reverb.width = rnd.nextFloat() * 1.5f;
+                s.reverb.hq = rnd.nextBool();
+                s.delay.timeSeconds = delaySecondsFor (rnd.nextBool(), rnd.nextInt ((int) kDivisions.size()), 1.0f + rnd.nextFloat() * 1999.0f, 40.0 + rnd.nextFloat() * 200.0);
+                s.delay.feedback = rnd.nextFloat() * kMaxFeedback;
+                s.delay.lowCut = 20.0f + rnd.nextFloat() * 1980.0f;
+                s.delay.highCut = 1000.0f + rnd.nextFloat() * 19000.0f;
+                s.delay.mode = rnd.nextInt (3);
+                s.delay.width = rnd.nextFloat();
+            }
+            return s;
+        }, [&] (size_t) { return 1 + rnd.nextInt (2048); });
+        check (allFinite (out) && peak (out) < 8.0f, "30 s of random automation of every setting with random block sizes: finite and bounded", "peak " + juce::String (peak (out), 2));
+    }
+    for (double sr : { 44100.0, 48000.0, 88200.0, 96000.0 })
+    {
+        const auto ir = reverbIR (reverbOnly (1, 1.5f), sr, 2.8);
+        const double t = rt60 (ir, sr);
+        EffectsChain chain;
+        chain.prepare (sr);
+        prime (chain, delayOnly (0.3f, 0.0f, (int) DelayMode::stereo), sr);
+        const auto d = run (chain, impulse (sr, 0.5), delayOnly (0.3f, 0.0f, (int) DelayMode::stereo));
+        size_t at = 0;
+        for (size_t i = 0; i < d.size(); ++i) if (std::abs (d.l[i]) > std::abs (d.l[at])) at = i;
+        const double ms = 1000.0 * (double) at / sr;
+        check (allFinite (ir) && t > 1.5 * 0.75 && t < 1.5 * 1.25 && std::abs (ms - 300.0) < 0.5,
+               juce::String (sr / 1000.0, 1) + " kHz: reverb RT60 and delay time hold", "RT60 " + juce::String (t, 2) + " s (Length 1.5), echo " + juce::String (ms, 2) + " ms");
+    }
+    {
+        // CPU per 512-sample block at 48 kHz (this machine, optimised build).
+        const double sr = 48000.0;
+        const int block = 512, blocks = 2000;
+        auto measure = [&] (FxSettings s)
+        {
+            EffectsChain chain;
+            chain.prepare (sr);
+            auto in = noise (sr, (double) block / sr, 0.3f, 1);
+            Stereo buf = in;
+            for (int i = 0; i < 50; ++i) { buf = in; chain.process (buf.l.data(), buf.r.data(), block, s); }
+            const auto t0 = juce::Time::getHighResolutionTicks();
+            for (int i = 0; i < blocks; ++i) { buf = in; chain.process (buf.l.data(), buf.r.data(), block, s); }
+            const double us = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0) * 1.0e6 / blocks;
+            return us;
+        };
+        const double realTimeUs = 1.0e6 * block / sr;
+        FxSettings d = delayOnly (0.375f, 0.3f, (int) DelayMode::pingPong, 0.2f);
+        FxSettings r = reverbOnly (1, 2.2f, 0.25f);
+        FxSettings rhq = r; rhq.reverb.hq = true;
+        FxSettings both = rhq; both.delayOn = true; both.delay = d.delay; both.delayMix = 0.2f;
+        FxSettings off;
+        const double tOff = measure (off), tD = measure (d), tR = measure (r), tRhq = measure (rhq), tBoth = measure (both);
+        auto pct = [&] (double us) { return juce::String (us, 1) + " us (" + juce::String (100.0 * us / realTimeUs, 2) + " %)"; };
+        check (tBoth < realTimeUs * 0.1, "CPU per 512-sample block at 48 kHz (share of real time)",
+               "off " + pct (tOff) + ", delay " + pct (tD) + ", reverb " + pct (tR) + ", reverb HQ " + pct (tRhq) + ", delay + reverb HQ " + pct (tBoth));
+        // An effect switched off stops costing CPU once its tail is gone.
+        EffectsChain chain;
+        chain.prepare (sr);
+        run (chain, noise (sr, 0.5, 0.3f, 2), both);
+        Stereo silence ((size_t) (sr * 10.0));
+        run (chain, silence, off);
+        const bool asleep = ! chain.isReverbRunning() && ! chain.isDelayRunning();
+        // On, but the instrument is silent: idle (no processing) once the tail has died away.
+        EffectsChain idle;
+        idle.prepare (sr);
+        run (idle, noise (sr, 0.5, 0.3f, 2), both);
+        run (idle, silence, both);
+        check (asleep && idle.isReverbRunning() && ! idle.isReverbProcessing() && ! idle.isDelayProcessing(),
+               "off + tail gone: both effects asleep; on + silent input: idle (skipped) after the tail");
+        auto back = run (idle, impulse (sr, 0.5), both);
+        check (peak (back, 1) > 0.0f && idle.isReverbProcessing(), "an idle effect wakes up at the next sound");
+    }
+}
+
+void testProcessor (const juce::File& libraryRoot, bool quick)
+{
+    section ("Effects in the processor");
+    auto base = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("swellkeys-fx-tests");
+    base.deleteRecursively();
+    auto lib = base.getChildFile ("Library");
+    const bool written = writeTone (lib.getChildFile ("Keys/Tone/Tone C4.wav"), 48, 1.0) && writeTone (lib.getChildFile ("Keys/Tone/Tone C5.wav"), 60, 1.0);
+    check (written, "synthetic library written");
+    const auto savedSupport = paths::supportFolder();
+    paths::setSupportFolderOverride (base.getChildFile ("Support"));
+    paths::setLibraryRootOverride (lib);
+    {
+        SwellKeysProcessor p;
+        p.setPlayConfigDetails (0, 2, 48000, 256);
+        p.prepareToPlay (48000, 256);
+        waitUntil ([&] { return p.getLibrary().hasScanned() && p.getCurrentPresetKey().isNotEmpty(); }, 30000);
+        const juce::String id = "Keys/Tone";
+        p.selectInstrument (id);
+        waitUntil ([&] { return ! p.isLoading() && p.getLoadedInstrumentId() == id; }, 30000);
+        renderProc (p, {}, 512, 256);
+
+        bool defaultsOff = param (p, params::id::revOn) < 0.5f && param (p, params::id::dlyOn) < 0.5f;
+        for (auto* fxId : params::effectIds)
+        {
+            auto* prm = dynamic_cast<juce::RangedAudioParameter*> (p.apvts.getParameter (fxId));
+            defaultsOff &= prm != nullptr && prm->getVersionHint() == params::kVersionHintEffects;
+        }
+        check (defaultsOff, "20 effect parameters (version hint 2), both effects off by default");
+        check (std::abs (param (p, params::id::revMix) - 25.0f) < 1e-3f && std::abs (param (p, params::id::revLength) - 2.2f) < 1e-3f
+               && std::abs (param (p, params::id::revPredelay) - 20.0f) < 1e-3f && param (p, params::id::dlySync) >= 0.5f
+               && p.apvts.getParameter (params::id::dlyDivision)->getCurrentValueAsText() == "1/8D"
+               && std::abs (param (p, params::id::dlyFeedback) - 30.0f) < 1e-3f && std::abs (param (p, params::id::dlyMix) - 20.0f) < 1e-3f,
+               "musical defaults: reverb Hall 25 %, 2.2 s, 20 ms; delay 1/8D synced, feedback 30 %, mix 20 %");
+        setParam (p, params::id::release, 0.05f);
+        const double baseTail = p.getTailLengthSeconds();
+
+        // Tempo from the play head (fallback 120 BPM).
+        FixedPlayHead head;
+        head.bpm = 90.0;
+        p.setPlayHead (&head);
+        renderProc (p, {}, 256, 256);
+        check (std::abs (p.getHostBpm() - 90.0) < 1e-9 && std::abs (p.getDelayTimeMs() - 500.0) < 1e-3, "host at 90 BPM: 1/8D runs at 500 ms",
+               juce::String (p.getDelayTimeMs(), 2) + " ms");
+        head.bpm = {};
+        renderProc (p, {}, 256, 256);
+        check (std::abs (p.getHostBpm() - 120.0) < 1e-9 && std::abs (p.getDelayTimeMs() - 375.0) < 1e-3, "host without tempo: 120 BPM, 1/8D = 375 ms");
+        head.bpm = 120.0;
+        head.playing = false;
+
+        // Tails continue after the notes and with the transport stopped.
+        auto noteTail = [&] (bool fxOn)
+        {
+            setParam (p, params::id::revOn, fxOn ? 1.0f : 0.0f);
+            setParam (p, params::id::dlyOn, fxOn ? 1.0f : 0.0f);
+            auto out = renderProc (p, { { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 110) }, { 4800, juce::MidiMessage::noteOff (1, 60) } }, 48000 * 2, 256);
+            return std::sqrt (energy (out, 48000, 48000 + 24000) / 48000.0);
+        };
+        const double dryTail = noteTail (false), wetTail = noteTail (true);
+        check (wetTail > 1.0e-3 && dryTail < 1.0e-5, "tails ring after note-off with the transport stopped (1 s later, release 50 ms)",
+               "RMS " + juce::String (juce::Decibels::gainToDecibels ((float) wetTail), 1) + " dBFS with effects, "
+                   + juce::String (juce::Decibels::gainToDecibels ((float) dryTail + 1e-12f), 1) + " dBFS without");
+        const double tail = p.getTailLengthSeconds();
+        check (tail > baseTail + param (p, params::id::revLength) && tail < 120.0, "getTailLengthSeconds includes the reverb length and the echoes",
+               juce::String (baseTail, 2) + " s -> " + juce::String (tail, 2) + " s");
+        setParam (p, params::id::revOn, 0.0f);
+        setParam (p, params::id::dlyOn, 0.0f);
+        check (std::abs (p.getTailLengthSeconds() - baseTail) < 1e-9, "effects off: tail length back to the instrument's");
+        renderProc (p, {}, 48000 * 12, 512);
+        check (! p.isReverbRunning() && ! p.isDelayRunning(), "after switching off, the effects stop once their tail is gone");
+
+        // Every effect parameter automated at random, random block sizes, notes playing.
+        {
+            juce::Random rnd (99);
+            bool finite = true;
+            float pk = 0.0f;
+            juce::AudioBuffer<float> buf (2, 2048);
+            for (int b = 0; b < (quick ? 300 : 1200); ++b)
+            {
+                for (auto* fxId : params::effectIds)
+                    if (rnd.nextFloat() < 0.3f) p.apvts.getParameter (fxId)->setValueNotifyingHost (rnd.nextFloat());
+                const int n = 1 + rnd.nextInt (2048);
+                buf.setSize (2, n, false, false, true);
+                juce::MidiBuffer midi;
+                if (b % 7 == 0) midi.addEvent (juce::MidiMessage::noteOn (1, 48 + rnd.nextInt (24), (juce::uint8) 100), rnd.nextInt (n));
+                if (b % 11 == 0) midi.addEvent (juce::MidiMessage::allNotesOff (1), 0);
+                p.processBlock (buf, midi);
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < n; ++i) { finite &= std::isfinite (buf.getSample (c, i)); pk = std::max (pk, std::abs (buf.getSample (c, i))); }
+            }
+            check (finite && pk < 4.0f, "processor: random automation of every effect parameter with notes and random blocks stays finite",
+                   "peak " + juce::String (pk, 2));
+            for (auto* fxId : params::effectIds) { auto* prm = p.apvts.getParameter (fxId); prm->setValueNotifyingHost (prm->getDefaultValue()); }
+        }
+
+        // Sample rates and a mono output.
+        for (double sr : { 44100.0, 88200.0, 96000.0, 48000.0 })
+        {
+            p.releaseResources();
+            p.setPlayConfigDetails (0, 2, sr, 333);
+            p.prepareToPlay (sr, 333);
+            setParam (p, params::id::revOn, 1.0f);
+            setParam (p, params::id::dlyOn, 1.0f);
+            auto out = renderProc (p, { { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100) }, { 2000, juce::MidiMessage::noteOff (1, 60) } }, (int) sr, 333);
+            check (allFinite (out) && peak (out, (size_t) (0.8 * sr)) > 1.0e-4f && peak (out) < 1.0f,
+                   "processor at " + juce::String (sr / 1000.0, 1) + " kHz with both effects: finite, tail present");
+        }
+        p.releaseResources();
+        p.setPlayConfigDetails (0, 1, 48000, 256);
+        p.prepareToPlay (48000, 256);
+        {
+            auto out = renderProc (p, { { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100) }, { 2000, juce::MidiMessage::noteOff (1, 60) } }, 48000, 256, 1);
+            check (allFinite (out) && peak (out.l, 30000) > 1.0e-4f, "mono output with both effects: finite, tail present");
+        }
+        p.releaseResources();
+        p.setPlayConfigDetails (0, 2, 48000, 256);
+        p.prepareToPlay (48000, 256);
+
+        // State round trip, old states, presets.
+        setParam (p, params::id::revAlgo, 2.0f);
+        setParam (p, params::id::revMix, 37.0f);
+        setParam (p, params::id::revHQ, 1.0f);
+        setParam (p, params::id::dlySync, 0.0f);
+        setParam (p, params::id::dlyTimeMs, 420.0f);
+        setParam (p, params::id::dlyMode, 0.0f);
+        juce::MemoryBlock state;
+        p.getStateInformation (state);
+        {
+            SwellKeysProcessor q;
+            q.setStateInformation (state.getData(), (int) state.getSize());
+            bool same = true;
+            juce::String differs;
+            for (auto* fxId : params::effectIds)
+                if (std::abs (p.apvts.getParameter (fxId)->getValue() - q.apvts.getParameter (fxId)->getValue()) >= 1e-5f) { same = false; differs << fxId << " " << param (p, fxId) << "/" << param (q, fxId) << " "; }
+            check (same && param (q, params::id::revOn) >= 0.5f && std::abs (param (q, params::id::dlyTimeMs) - 420.0f) < 0.05f,
+                   "state round trip keeps every effect parameter", differs);
+            // A project saved before the effects existed: no effect parameter in it -> defaults (off).
+            auto xml = juce::AudioProcessor::getXmlFromBinary (state.getData(), (int) state.getSize());
+            for (auto* fxId : params::effectIds)
+                if (auto* e = xml->getChildByAttribute ("id", fxId)) xml->removeChildElement (e, true);
+            juce::MemoryBlock old;
+            juce::AudioProcessor::copyXmlToBinary (*xml, old);
+            q.setStateInformation (old.getData(), (int) old.getSize());
+            check (param (q, params::id::revOn) < 0.5f && param (q, params::id::dlyOn) < 0.5f && std::abs (param (q, params::id::revMix) - 25.0f) < 1e-3f,
+                   "an older project without effect parameters restores them at their defaults (off)");
+        }
+        const auto key = p.saveUserPreset ("FX Test", {}, true);
+        check (key.isNotEmpty(), "user preset saved with both effects on", p.getPresetError());
+        setParam (p, params::id::revOn, 0.0f);
+        setParam (p, params::id::revMix, 80.0f);
+        setParam (p, params::id::dlyOn, 0.0f);
+        check (p.isPresetModified(), "changing an effect marks the preset as edited");
+        p.loadPreset (key);
+        check (param (p, params::id::revOn) >= 0.5f && param (p, params::id::dlyOn) >= 0.5f && std::abs (param (p, params::id::revMix) - 37.0f) < 0.05f
+               && std::lround (param (p, params::id::revAlgo)) == 2 && param (p, params::id::revHQ) >= 0.5f && std::lround (param (p, params::id::dlyMode)) == 0,
+               "the user preset reloads its effect settings");
+        p.loadPreset ("inst:" + id);
+        bool reset = true;
+        for (auto* fxId : params::effectIds)
+        {
+            auto* prm = p.apvts.getParameter (fxId);
+            reset &= std::abs (prm->getValue() - prm->getDefaultValue()) < 1e-6f;
+        }
+        check (reset && param (p, params::id::revOn) < 0.5f, "the instrument preset puts every effect back to its default (off)");
+        p.getPresets().remove (key);   // the shared user preset folder is used by later tests
+
+        p.setPlayHead (nullptr);
+        std::cout << "  (licence-locked silence with effects on: not tested here - swell::Licence has no lock hook for tests; "
+                     "the locked path returns before the effects and clears their tails)" << std::endl;
+    }
+    paths::setSupportFolderOverride (savedSupport);
+    paths::setLibraryRootOverride ({});
+    base.deleteRecursively();
+
+    if (libraryRoot.isDirectory())
+    {
+        // The real library: the first instrument, a fortissimo chord with both effects: no overload, finite.
+        paths::setLibraryRootOverride (libraryRoot);
+        {
+            SwellKeysProcessor p;
+            p.setPlayConfigDetails (0, 2, 48000, 512);
+            p.prepareToPlay (48000, 512);
+            waitUntil ([&] { return p.getLibrary().hasScanned() && p.getSelectedInstrumentId().isNotEmpty(); }, 60000);
+            waitUntil ([&] { return ! p.isLoading() && p.getLoadedInstrumentId() == p.getSelectedInstrumentId(); }, 60000);
+            renderProc (p, {}, 512, 512);
+            setParam (p, params::id::revOn, 1.0f);
+            setParam (p, params::id::dlyOn, 1.0f);
+            std::vector<std::pair<int, juce::MidiMessage>> ev;
+            for (int k : { 48, 55, 60, 64, 67, 72 }) ev.push_back ({ 0, juce::MidiMessage::noteOn (1, k, (juce::uint8) 127) });
+            ev.push_back ({ 48000, juce::MidiMessage::allNotesOff (1) });
+            const auto out = renderProc (p, ev, 48000 * 3, 512);
+            check (allFinite (out) && peak (out) < 1.0f && peak (out, 48000 * 2) > 1.0e-4f, "real instrument (" + p.getLoadedInstrumentId() + "), fortissimo chord with both effects",
+                   "peak " + juce::String (juce::Decibels::gainToDecibels (peak (out)), 1) + " dBFS");
+        }
+        paths::setLibraryRootOverride ({});
+    }
+}
+}
+
+void runFxTests (const juce::File& libraryRoot, bool quick)
+{
+    testBypassAndMix();
+    testReverbImpulses();
+    testReverbControls();
+    testDelay();
+    testChainDynamics();
+    testProcessor (libraryRoot, quick);
+}

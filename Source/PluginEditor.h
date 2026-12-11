@@ -6,20 +6,10 @@
 #include "UI/Components/BrowserPanel.h"
 #include "UI/Components/LibraryPage.h"
 #include "UI/Components/LevelMeter.h"
+#include "UI/Components/Knob.h"
+#include "UI/Components/EffectsPanel.h"
 
-// A labelled rotary control attached to a parameter.
-class Knob : public juce::Component
-{
-public:
-    Knob (juce::AudioProcessorValueTreeState&, const juce::String& paramId, const juce::String& label, bool large = false);
-    void resized() override;
-    void paint (juce::Graphics&) override;
-    juce::Slider slider;
-private:
-    juce::String label;
-    bool large;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
-};
+using Knob = swellkeys::ui::Knob;
 
 class SwellKeysEditor : public juce::AudioProcessorEditor, private juce::Timer, private juce::ChangeListener
 {
@@ -35,6 +25,7 @@ public:
     // Tests and the screenshot tool.
     swellkeys::ui::BrowserPanel& getBrowser() noexcept { return browser; }
     swellkeys::ui::LibraryPage& getLibraryPage() noexcept { return libraryPage; }
+    swellkeys::ui::EffectsPanel& getEffectsPanel() noexcept { return effectsPanel; }
     void showLibraryPage (bool shouldShow);
     bool isLibraryPageShown() const noexcept { return libraryPage.isVisible(); }
     void refreshNow();   // what the change messages and the timer do, at once
@@ -83,6 +74,7 @@ private:
     juce::ComboBox polyphonyBox;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> polyAttachment;
 
+    swellkeys::ui::EffectsPanel effectsPanel;
     swellkeys::ui::BrowserPanel browser;
     swellkeys::ui::LibraryPage libraryPage;
     swellkeys::ui::SwellKeyboard keyboard;
@@ -90,7 +82,7 @@ private:
     juce::TooltipWindow tooltips { this, 600 };
     std::unique_ptr<juce::FileChooser> chooser;
 
-    juce::Rectangle<int> headerArea, presetArea, stageArea, rightArea, keyboardArea, statusArea, pageArea;
+    juce::Rectangle<int> headerArea, presetArea, stageArea, fxArea, rightArea, keyboardArea, statusArea, pageArea;
     juce::String shownId, instName, instCategory, instDetails, statusText;
     juce::String shownPresetKey, presetName, presetCategory;
     bool presetModified = false;

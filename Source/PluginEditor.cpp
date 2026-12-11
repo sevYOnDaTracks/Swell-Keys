@@ -8,34 +8,6 @@ using namespace swellkeys;
 using namespace swellkeys::ui;
 
 //==============================================================================
-Knob::Knob (juce::AudioProcessorValueTreeState& state, const juce::String& id, const juce::String& l, bool big)
-    : label (l), large (big)
-{
-    slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-    slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 90, 20);
-    slider.setRotaryParameters (juce::degreesToRadians (225.0f), juce::degreesToRadians (495.0f), true);
-    slider.setPopupDisplayEnabled (false, false, nullptr);
-    slider.setDoubleClickReturnValue (true, (double) state.getParameterRange (id).convertFrom0to1 (state.getParameter (id)->getDefaultValue()));
-    addAndMakeVisible (slider);
-    attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (state, id, slider);
-    slider.setTooltip (state.getParameter (id)->getName (64) + " - double-click to reset");
-}
-
-void Knob::resized()
-{
-    auto r = getLocalBounds();
-    r.removeFromBottom (large ? 0 : 22);
-    slider.setBounds (r);
-}
-
-void Knob::paint (juce::Graphics& g)
-{
-    if (large) return;
-    g.setColour (colours::textDim);
-    drawSpacedText (g, label.toUpperCase(), getLocalBounds().removeFromBottom (20).toFloat(), uiFont (12.0f, true), 0.12f, juce::Justification::centred);
-}
-
-//==============================================================================
 SwellKeysEditor::SwellKeysEditor (SwellKeysProcessor& p)
     : AudioProcessorEditor (&p), proc (p), presets (p.getPresets()),
       volume (p.apvts, params::id::masterVolume, "Volume"),
@@ -47,6 +19,7 @@ SwellKeysEditor::SwellKeysEditor (SwellKeysProcessor& p)
       transpose (p.apvts, params::id::transpose, "Transp."),
       fine (p.apvts, params::id::fineTune, "Fine"),
       bend (p.apvts, params::id::pitchBendRange, "Bend"),
+      effectsPanel (p.apvts, [&p] { return p.getDelayTimeMs(); }, [&p] { return p.getHostBpm(); }),
       browser (presets),
       libraryPage (p.getLibrary(), presets),
       keyboard (p.keyboardState)
@@ -57,7 +30,7 @@ SwellKeysEditor::SwellKeysEditor (SwellKeysProcessor& p)
     addAndMakeVisible (content);
     for (auto* c : std::initializer_list<juce::Component*> { &prevButton, &nextButton, &randomButton, &favouriteButton, &saveButton, &gearButton,
                                                               &volume, &attack, &decay, &sustain, &release, &velocity, &transpose, &fine, &bend,
-                                                              &linButton, &expButton, &polyphonyBox, &browser, &keyboard, &meter })
+                                                              &linButton, &expButton, &polyphonyBox, &effectsPanel, &browser, &keyboard, &meter })
         content.addAndMakeVisible (c);
     content.addChildComponent (libraryPage);
 
@@ -145,6 +118,7 @@ void SwellKeysEditor::refreshNow()
 {
     browser.refresh();
     libraryPage.refresh();
+    effectsPanel.refresh();
     refreshInstrumentInfo();
     refreshPresetInfo();
     content.repaint();
@@ -186,7 +160,11 @@ void SwellKeysEditor::layoutContent()
     r.removeFromLeft (16);
     rightArea = r.removeFromRight (330);
     r.removeFromRight (16);
-    stageArea = r;
+    // Centre column: the instrument's identity as a compact header, the EFFECTS modules under it.
+    stageArea = r.removeFromTop (118);
+    r.removeFromTop (12);
+    fxArea = r;
+    effectsPanel.setBounds (fxArea);
     pageArea = juce::Rectangle<int> (20, headerArea.getBottom() + 10, designWidth - 40, statusArea.getY() - headerArea.getBottom() - 14);
 
     browser.setBounds (left);
@@ -282,8 +260,8 @@ void SwellKeysEditor::paintContent (juce::Graphics& g)
         g.fillRect (bar.withWidth (bar.getWidth() * juce::jlimit (0.0f, 1.0f, proc.getLoadProgress())));
     }
 
-    // Stage: instrument identity. Illustrations arrive with the artwork (Assets/Instruments); until then a
-    // vector composition in the brand colours.
+    // Stage: instrument identity, as a compact header above the effects. Illustrations arrive with the artwork
+    // (Assets/Instruments); until then a vector composition in the brand colours.
     auto st = stageArea.toFloat();
     juce::ColourGradient stageFill (colours::surface, st.getX(), st.getY(), colours::panel, st.getX(), st.getBottom(), false);
     g.setGradientFill (stageFill);
@@ -293,30 +271,33 @@ void SwellKeysEditor::paintContent (juce::Graphics& g)
     {
         juce::Graphics::ScopedSaveState ss (g);
         g.reduceClipRegion (stageArea.reduced (1));
-        const auto c = st.getCentre().translated (0.0f, -20.0f);
-        for (int i = 0; i < 9; ++i)
+        const auto c = st.getCentre().translated (0.0f, 30.0f);
+        for (int i = 0; i < 7; ++i)
         {
-            const float rad = 60.0f + (float) i * 34.0f;
-            g.setColour (colours::champagne.withAlpha (0.05f + 0.012f * (float) (8 - i)));
-            g.drawEllipse (juce::Rectangle<float> (rad * 2.0f, rad * 2.0f).withCentre (c), 1.0f);
+            const float rad = 50.0f + (float) i * 30.0f;
+            g.setColour (colours::champagne.withAlpha (0.04f + 0.01f * (float) (6 - i)));
+            g.drawEllipse (juce::Rectangle<float> (rad * 2.6f, rad * 2.0f).withCentre (c), 1.0f);
         }
-        juce::ColourGradient halo (colours::champagne.withAlpha (0.12f), c.x, c.y, juce::Colours::transparentBlack, c.x, c.y + 260.0f, true);
+        juce::ColourGradient halo (colours::champagne.withAlpha (0.10f), c.x, c.y, juce::Colours::transparentBlack, c.x, c.y + 150.0f, true);
         g.setGradientFill (halo);
-        g.fillEllipse (juce::Rectangle<float> (520.0f, 520.0f).withCentre (c));
+        g.fillEllipse (juce::Rectangle<float> (560.0f, 300.0f).withCentre (c));
     }
     g.setColour (colours::champagne);
-    drawSpacedText (g, instCategory.toUpperCase(), st.withTrimmedTop (st.getHeight() * 0.5f - 74.0f).withHeight (24.0f), uiFont (14.0f, true), 0.4f, juce::Justification::centred);
+    drawSpacedText (g, instCategory.toUpperCase(), st.withTrimmedTop (12.0f).withHeight (18.0f), uiFont (12.5f, true), 0.4f, juce::Justification::centred);
     g.setColour (colours::text);
-    drawSpacedText (g, instName, st.withTrimmedTop (st.getHeight() * 0.5f - 50.0f).withHeight (60.0f).reduced (20.0f, 0.0f), displayFont (46.0f), 0.04f, juce::Justification::centred);
-    g.setColour (colours::textDim);
-    g.setFont (uiFont (15.0f));
-    g.drawFittedText (instDetails, stageArea.withTrimmedTop (stageArea.getHeight() / 2 + 18).withHeight (60).reduced (30, 0), juce::Justification::centredTop, 3);
+    drawSpacedText (g, instName, st.withTrimmedTop (28.0f).withHeight (44.0f).reduced (20.0f, 0.0f), displayFont (34.0f), 0.04f, juce::Justification::centred);
     const auto err = proc.getLoadError();
     if (err.isNotEmpty())
     {
         g.setColour (colours::danger);
-        g.setFont (uiFont (14.0f));
-        g.drawFittedText (err, stageArea.withTrimmedTop (stageArea.getHeight() - 70).reduced (30, 10), juce::Justification::centred, 2);
+        g.setFont (uiFont (13.5f));
+        g.drawFittedText (err, stageArea.withTrimmedTop (74).reduced (24, 6), juce::Justification::centred, 2);
+    }
+    else
+    {
+        g.setColour (colours::textDim);
+        g.setFont (uiFont (13.5f));
+        g.drawFittedText (instDetails, stageArea.withTrimmedTop (74).reduced (24, 4), juce::Justification::centredTop, 2);
     }
 
     // Right panel.

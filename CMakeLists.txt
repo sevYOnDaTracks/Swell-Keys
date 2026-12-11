@@ -89,6 +89,9 @@ set(SWELL_KEYS_SOURCES
     Source/Engine/VoiceManager/Voice.cpp
     Source/Engine/VoiceManager/VoiceManager.cpp
     Source/Engine/Streaming/DiskStreamer.cpp
+    Source/Engine/Effects/ReverbEngine.cpp
+    Source/Engine/Effects/DelayEngine.cpp
+    Source/Engine/Effects/EffectsChain.cpp
     Source/Library/LibraryScanner/WavMetadata.cpp
     Source/Library/LibraryScanner/LibraryScanner.cpp
     Source/Library/LibraryIndexer/LibraryIndex.cpp
@@ -98,6 +101,8 @@ set(SWELL_KEYS_SOURCES
     Source/Library/PresetManager/UserData.cpp
     Source/Library/PresetManager/PresetManager.cpp
     Source/UI/Theme/SwellKeysLook.cpp
+    Source/UI/Components/Knob.cpp
+    Source/UI/Components/EffectsPanel.cpp
     Source/UI/Components/KeyboardPanel.cpp
     Source/UI/Components/BrowserPanel.cpp
     Source/UI/Components/LevelMeter.cpp
@@ -122,7 +127,7 @@ if(SWELL_BUILD_TESTS)
     enable_testing()
     # Offline engine tests: library scan, mapping, voices, sustain, stealing, state, renders.
     juce_add_console_app(SwellKeysTests PRODUCT_NAME "SwellKeysTests")
-    target_sources(SwellKeysTests PRIVATE Tests/EngineTests.cpp Tests/PresetTests.cpp Tests/LibraryTests.cpp Tests/StreamingTests.cpp)
+    target_sources(SwellKeysTests PRIVATE Tests/EngineTests.cpp Tests/PresetTests.cpp Tests/LibraryTests.cpp Tests/StreamingTests.cpp Tests/FxTests.cpp)
     target_include_directories(SwellKeysTests PRIVATE "${SWELL_JUCE_DIR}/modules")
     target_compile_definitions(SwellKeysTests PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1)
     target_link_libraries(SwellKeysTests PRIVATE SwellKeys SwellKeysAssets)

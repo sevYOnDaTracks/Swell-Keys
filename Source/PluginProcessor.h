@@ -2,6 +2,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "Engine/VoiceManager/VoiceManager.h"
+#include "Engine/Effects/EffectsChain.h"
 #include "Library/LibraryService.h"
 #include "Library/PresetManager/PresetManager.h"
 #include "Parameters/Parameters.h"
@@ -81,6 +82,16 @@ public:
     double getCurrentSampleRate() const noexcept { return currentRate.load(); }
     int getCurrentBlockSize() const noexcept { return currentBlock.load(); }
 
+    // ---- Effects (any thread) ----
+    // Host tempo seen by the last processed block (120 BPM when the host gives none).
+    double getHostBpm() const noexcept { return hostBpm.load(); }
+    // Delay time in ms the delay runs at: the Time parameter, or the synced division at the host tempo.
+    double getDelayTimeMs() const noexcept;
+    bool isReverbRunning() const noexcept { return reverbRunning.load(); }   // on, or its tail still ringing
+    bool isDelayRunning() const noexcept  { return delayRunning.load(); }
+    // The effect settings the audio thread uses for these parameter values (tests and tail estimate).
+    swellkeys::fx::FxSettings currentFxSettings (double bpm) const noexcept;
+
     juce::AudioProcessorValueTreeState apvts;
     juce::MidiKeyboardState keyboardState;
 
@@ -129,6 +140,20 @@ private:
     std::atomic<float>* pSustain = nullptr; std::atomic<float>* pRelease = nullptr; std::atomic<float>* pCurve = nullptr;
     std::atomic<float>* pPoly = nullptr; std::atomic<float>* pTranspose = nullptr; std::atomic<float>* pFine = nullptr;
     std::atomic<float>* pBendRange = nullptr; std::atomic<float>* pVelSens = nullptr;
+    struct FxParams
+    {
+        std::atomic<float>* revOn = nullptr; std::atomic<float>* revAlgo = nullptr; std::atomic<float>* revMix = nullptr;
+        std::atomic<float>* revLength = nullptr; std::atomic<float>* revTone = nullptr; std::atomic<float>* revPredelay = nullptr;
+        std::atomic<float>* revSize = nullptr; std::atomic<float>* revDamping = nullptr; std::atomic<float>* revWidth = nullptr;
+        std::atomic<float>* revHQ = nullptr;
+        std::atomic<float>* dlyOn = nullptr; std::atomic<float>* dlySync = nullptr; std::atomic<float>* dlyTimeMs = nullptr;
+        std::atomic<float>* dlyDivision = nullptr; std::atomic<float>* dlyFeedback = nullptr; std::atomic<float>* dlyMix = nullptr;
+        std::atomic<float>* dlyLowCut = nullptr; std::atomic<float>* dlyHighCut = nullptr; std::atomic<float>* dlyMode = nullptr;
+        std::atomic<float>* dlyWidth = nullptr;
+    } fxp;
+    swellkeys::fx::EffectsChain effects;
+    std::atomic<double> hostBpm { 120.0 };
+    std::atomic<bool> reverbRunning { false }, delayRunning { false };
 
     std::atomic<int> activeVoices { 0 }, currentBlock { 0 };
     std::atomic<float> peakL { 0 }, peakR { 0 }, bendDisplay { 0 };

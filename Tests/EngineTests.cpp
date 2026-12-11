@@ -1,5 +1,5 @@
 // Swell Keys - offline engine tests.
-// Usage: SwellKeysTests [library folder] [--quick] [--report file.md] [--screenshots folder]
+// Usage: SwellKeysTests [library folder] [--quick] [--report file.md] [--screenshots folder] [--fx-only]
 // Without a folder, the library tests use $SWELL_KEYS_LIBRARY, else they are skipped (synthetic tests still run).
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -1464,6 +1464,26 @@ static void takeScreenshots (const juce::File& root, const juce::File& outDir)
     se->refreshNow();
     pumpMessages (300);
     snapshot (*ed, outDir.getChildFile ("main-library.png"));
+    snapshot (*ed, outDir.getChildFile ("fx-main-off.png"));   // effects area, both effects off (the default)
+
+    // Effects on: delay synced (division + the ms it runs at), reverb Hall.
+    setReal (p, params::id::dlyOn, 1.0f);
+    setReal (p, params::id::revOn, 1.0f);
+    se->getEffectsPanel().refresh();
+    pumpMessages (200);
+    snapshot (*ed, outDir.getChildFile ("fx-main-on.png"));
+    // Delay free time, Stereo; reverb Plate, HQ, reverb only.
+    setReal (p, params::id::dlySync, 0.0f);
+    setReal (p, params::id::dlyMode, 1.0f);
+    setReal (p, params::id::revAlgo, 2.0f);
+    setReal (p, params::id::revHQ, 1.0f);
+    setReal (p, params::id::dlyOn, 0.0f);
+    se->getEffectsPanel().refresh();
+    pumpMessages (200);
+    snapshot (*ed, outDir.getChildFile ("fx-main-free-time.png"));
+    for (auto* fxId : params::effectIds) { auto* prm = p.apvts.getParameter (fxId); prm->setValueNotifyingHost (prm->getDefaultValue()); }
+    se->getEffectsPanel().refresh();
+    pumpMessages (100);
 
     auto& pm = p.getPresets();
     std::vector<juce::String> keys;
@@ -1523,6 +1543,8 @@ int main (int argc, char* argv[])
     for (int i = 1; i < argc; ++i) args.add (argv[i]);
     const bool quick = args.contains ("--quick");
     args.removeString ("--quick");
+    const bool fxOnly = args.contains ("--fx-only");   // only the effect tests (e.g. under a sanitizer)
+    args.removeString ("--fx-only");
     juce::String reportPath;
     for (int i = 0; i < args.size(); ++i) if (args[i] == "--report") { reportPath = args[i + 1]; args.removeRange (i, 2); break; }
     juce::String screenshotPath;
@@ -1550,6 +1572,17 @@ int main (int argc, char* argv[])
         return failed == 0 ? 0 : 1;
     }
 
+    if (fxOnly)
+    {
+        juce::File root (args.isEmpty() ? juce::SystemStats::getEnvironmentVariable ("SWELL_KEYS_LIBRARY", {}) : args[0]);
+        runFxTests (root.isDirectory() ? root : juce::File(), quick);
+        support.deleteRecursively();
+        userPresets.deleteRecursively();
+        std::cout << "\n" << passed << " passed, " << failed << " failed\n";
+        for (auto& f : failures) std::cout << "  FAILED: " << f << "\n";
+        return failed == 0 ? 0 : 1;
+    }
+
     testNoteNames();
     testKeyMapAndEnvelope();
     testVoices();
@@ -1562,6 +1595,7 @@ int main (int argc, char* argv[])
         runPresetTests (libraryOrNone, quick);
         runLibraryTests (libraryOrNone, quick);
         runStreamingTests (libraryOrNone, quick);
+        runFxTests (libraryOrNone, quick);
         paths::setLibraryRootOverride ({});
     }
     testPresetsInProcessor();

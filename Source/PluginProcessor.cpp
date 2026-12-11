@@ -18,6 +18,15 @@ SwellKeysProcessor::SwellKeysProcessor()
     pFine      = apvts.getRawParameterValue (params::id::fineTune);
     pBendRange = apvts.getRawParameterValue (params::id::pitchBendRange);
     pVelSens   = apvts.getRawParameterValue (params::id::velocitySens);
+    auto raw = [this] (const char* id) { auto* v = apvts.getRawParameterValue (id); jassert (v != nullptr); return v; };
+    fxp.revOn = raw (params::id::revOn);           fxp.revAlgo = raw (params::id::revAlgo);     fxp.revMix = raw (params::id::revMix);
+    fxp.revLength = raw (params::id::revLength);   fxp.revTone = raw (params::id::revTone);     fxp.revPredelay = raw (params::id::revPredelay);
+    fxp.revSize = raw (params::id::revSize);       fxp.revDamping = raw (params::id::revDamping); fxp.revWidth = raw (params::id::revWidth);
+    fxp.revHQ = raw (params::id::revHQ);
+    fxp.dlyOn = raw (params::id::dlyOn);           fxp.dlySync = raw (params::id::dlySync);     fxp.dlyTimeMs = raw (params::id::dlyTimeMs);
+    fxp.dlyDivision = raw (params::id::dlyDivision); fxp.dlyFeedback = raw (params::id::dlyFeedback); fxp.dlyMix = raw (params::id::dlyMix);
+    fxp.dlyLowCut = raw (params::id::dlyLowCut);   fxp.dlyHighCut = raw (params::id::dlyHighCut); fxp.dlyMode = raw (params::id::dlyMode);
+    fxp.dlyWidth = raw (params::id::dlyWidth);
 
     client = std::make_shared<LibraryService::Client>();
     client->deliver = [this] (Instrument::Ptr inst, const juce::String& id, const juce::String& error) { deliver (inst, id, error); };
@@ -399,12 +408,18 @@ void SwellKeysProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     masterGain.setCurrentAndTargetValue (juce::jmax (0.0001f, juce::Decibels::decibelsToGain (pVolume->load(), -60.0f)));
     scratchSize = juce::jmax (samplesPerBlock, 4096);
     scratch.calloc ((size_t) scratchSize * 2);
+    effects.prepare (sampleRate);   // allocates every effect buffer for this rate; tails cleared, both effects asleep
+    reverbRunning = false;
+    delayRunning = false;
     keyboardState.reset();
 }
 
 void SwellKeysProcessor::releaseResources()
 {
     voices.resetImmediately();
+    effects.reset();
+    reverbRunning = false;
+    delayRunning = false;
 }
 
 bool SwellKeysProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -419,7 +434,41 @@ double SwellKeysProcessor::getTailLengthSeconds() const
     // Release-trigger samples (damper, key-up noise) start at note-off and play to their end whatever the Release
     // setting: the tail covers the longest one of the instrument, slowed down by a negative fine tune.
     const double fineDown = std::exp2 (juce::jmax (0.0f, -pFine->load() * 0.01f) / 12.0);
-    return juce::jmax ((double) pRelease->load(), releaseTriggerTail.load() * fineDown) + 0.05;
+    double tail = juce::jmax ((double) pRelease->load(), releaseTriggerTail.load() * fineDown) + 0.05;
+    // Effects: the echoes down by 60 dB, then the reverb's longest decay (delay -> reverb in series).
+    const auto fx = currentFxSettings (hostBpm.load());
+    if (fx.delayOn)  tail += fx::EffectsChain::delayTailSeconds (fx.delay);
+    if (fx.reverbOn) tail += fx::EffectsChain::reverbTailSeconds (fx.reverb);
+    return tail;
+}
+
+fx::FxSettings SwellKeysProcessor::currentFxSettings (double bpm) const noexcept
+{
+    fx::FxSettings s;
+    s.reverbOn = fxp.revOn->load() >= 0.5f;
+    s.reverbMix = fxp.revMix->load() * 0.01f;
+    s.reverb.algorithm = juce::jlimit (0, fx::kReverbAlgorithmCount - 1, (int) std::lround (fxp.revAlgo->load()));
+    s.reverb.lengthSeconds = fxp.revLength->load();
+    s.reverb.tone = fxp.revTone->load() * 0.01f;
+    s.reverb.predelayMs = fxp.revPredelay->load();
+    s.reverb.size = fxp.revSize->load() * 0.01f;
+    s.reverb.damping = fxp.revDamping->load() * 0.01f;
+    s.reverb.width = fxp.revWidth->load() * 0.01f;
+    s.reverb.hq = fxp.revHQ->load() >= 0.5f;
+    s.delayOn = fxp.dlyOn->load() >= 0.5f;
+    s.delayMix = fxp.dlyMix->load() * 0.01f;
+    s.delay.timeSeconds = fx::delaySecondsFor (fxp.dlySync->load() >= 0.5f, (int) std::lround (fxp.dlyDivision->load()), fxp.dlyTimeMs->load(), bpm);
+    s.delay.feedback = fxp.dlyFeedback->load() * 0.01f;
+    s.delay.lowCut = fxp.dlyLowCut->load();
+    s.delay.highCut = fxp.dlyHighCut->load();
+    s.delay.mode = juce::jlimit (0, 2, (int) std::lround (fxp.dlyMode->load()));
+    s.delay.width = fxp.dlyWidth->load() * 0.01f;
+    return s;
+}
+
+double SwellKeysProcessor::getDelayTimeMs() const noexcept
+{
+    return 1000.0 * fx::delaySecondsFor (fxp.dlySync->load() >= 0.5f, (int) std::lround (fxp.dlyDivision->load()), fxp.dlyTimeMs->load(), hostBpm.load());
 }
 
 void SwellKeysProcessor::updateSettings() noexcept
@@ -555,7 +604,9 @@ void SwellKeysProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     const bool unlocked = licence->isUnlocked();
     if (! unlocked)
     {
-        if (wasUnlocked) voices.resetImmediately();
+        if (wasUnlocked) { voices.resetImmediately(); effects.reset(); }
+        reverbRunning = false;
+        delayRunning = false;
         wasUnlocked = false;
         activeVoices = 0;
         peakL = 0; peakR = 0;
@@ -573,6 +624,20 @@ void SwellKeysProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         handleMidi (meta.getMessage());
     }
     if (pos < numSamples) renderSegment (buffer, pos, numSamples - pos);
+
+    // Effects: voices -> Delay -> Reverb, before the master volume. The tempo comes from the host (this thread only).
+    {
+        double bpm = 120.0;
+        if (auto* ph = getPlayHead())
+            if (auto position = ph->getPosition())
+                if (auto b = position->getBpm(); b.hasValue() && *b > 0.0 && std::isfinite (*b))
+                    bpm = *b;
+        hostBpm = bpm;
+        const auto fxSettings = currentFxSettings (bpm);
+        effects.process (buffer.getWritePointer (0), buffer.getNumChannels() >= 2 ? buffer.getWritePointer (1) : nullptr, numSamples, fxSettings);
+        reverbRunning = effects.isReverbRunning();
+        delayRunning = effects.isDelayRunning();
+    }
 
     // Master volume (smoothed).
     if (masterGain.isSmoothing())
@@ -602,6 +667,7 @@ void SwellKeysProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     {
         buffer.clear();
         voices.resetImmediately();
+        effects.reset();
         peakL = 0; peakR = 0;
     }
     else

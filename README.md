@@ -5,8 +5,9 @@ Instrument virtuel multisample (JUCE 8, C++17) : VST3, Audio Unit et application
 
 **État : phase 3 terminée** — moteur multisample jouable sur les 34 instruments réels, gestionnaire de presets
 complet (recherche, favoris, récents, tags, presets utilisateur), bibliothèques multiples, cache et streaming disque,
-page Library & Settings, clavier 88 touches, ADSR, licence Swell. Les effets, le Reverse, le mode SWELL et la page
-MIDI viennent dans les phases suivantes (voir « Feuille de route »). Rien n'est simulé : chaque contrôle visible agit.
+page Library & Settings, clavier 88 touches, ADSR, licence Swell, et les deux premiers effets (Delay et Reverb, zone
+EFFECTS de la page principale). Les autres effets, le Reverse, le mode SWELL et la page MIDI viennent dans les phases
+suivantes (voir « Feuille de route »). Rien n'est simulé : chaque contrôle visible agit.
 
 ## Compiler, tester, installer
 
@@ -95,7 +96,7 @@ Identifiants : fabricant `Swel`, plugin `Skys`, bundle `fr.swell-audio.keys`, li
 | 3 Bibliothèque complète | presets JSON, favoris, récents, tags, import, streaming si besoin | fait |
 | 4 Interface principale | 6 pages, illustrations, réglages d'échelle, roues pitch/mod | à faire |
 | 5 Reverse | sample reverse / ping-pong, tempo reverse FX, reverse reverb | à faire |
-| 6 Effets | rack de 15 effets | à faire |
+| 6 Effets | rack de 15 effets | en cours : Delay et Reverb faits (`Source/Engine/Effects`) |
 | 7 Sound design | macro SWELL, matrice de modulation, LFO, contrôles par catégorie | à faire |
 | 8 MIDI & sauvegarde | MIDI learn, courbe de vélocité (presets utilisateur : faits en phase 3) | à faire |
 | 9 Optimisation | CPU multi-instances, streaming, profilage | à faire |

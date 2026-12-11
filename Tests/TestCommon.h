@@ -11,3 +11,4 @@ void pumpMessages (int ms);   // lets queued JUCE messages (async updates, chang
 void runPresetTests (const juce::File& libraryRoot, bool quick);     // Tests/PresetTests.cpp
 void runLibraryTests (const juce::File& libraryRoot, bool quick);    // Tests/LibraryTests.cpp
 void runStreamingTests (const juce::File& libraryRoot, bool quick);  // Tests/StreamingTests.cpp
+void runFxTests (const juce::File& libraryRoot, bool quick);        // Tests/FxTests.cpp (reverb, delay)

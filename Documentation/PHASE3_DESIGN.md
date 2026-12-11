@@ -47,7 +47,10 @@ Le label d'une bibliothèque importée est fixé à l'import (nom du dossier, re
   un id inconnu est ignoré (preset d'une version plus récente).
 - `mapping` : instantané des samples (chemins relatifs à la racine, portables), sert à signaler les samples manquants
   au chargement. Les samples ne sont jamais copiés.
-- Les sections d'effets, de Reverse et de modulation n'existent pas encore (phases 5 à 7) : elles ne sont pas écrites.
+- Les effets Delay et Reverb sont des paramètres comme les autres (ids `dly*` / `rev*`, indice de version 2) : ils
+  sont dans `parameters`. Un preset qui ne les contient pas (instrument, bibliothèque, ancien preset) les remet à leur
+  valeur par défaut, c'est-à-dire éteints. Les sections de Reverse et de modulation n'existent pas encore (phases 5
+  et 7) : elles ne sont pas écrites.
   Toute section inconnue lue dans un fichier est conservée telle quelle au ré-enregistrement.
 - Migration : `formatVersion` absent ou 0 → lu comme 1 ; version supérieure → lu au mieux, jamais écrasé sans
   Save As.
