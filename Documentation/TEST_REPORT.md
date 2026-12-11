@@ -1,6 +1,15 @@
 # Swell Keys — rapport de tests
 
-## Effets légers par défaut (11 décembre 2026)
+## Illustrations + effets légers par défaut (11 décembre 2026, commit 324c0c4)
+
+Validation finale sur main : `SwellKeysTests` **702 / 702** synthétiques, **812 / 812** sur `Banque & preset` ;
+auval AU VALIDATION SUCCEEDED ; pluginval sévérité 10 SUCCESS en VST3 et en AU installés ; `SwellKeysHostTest`
+**24 / 24**. Relecture des deux nouveautés : 4 défauts confirmés et corrigés avec tests (image illisible relue à
+chaque affichage, images préparées sans l'échelle de l'écran, cache d'images trop petit, ancien projet vu « EDITED »).
+Illustrations : 9 JPEG intégrés (1,8 Mo), une image par catégorie et 4 instruments avec la leur ; dossier
+`~/Music/Swell Audio/Swell Keys/Illustrations/` pour en ajouter sans recompiler.
+
+### Effets légers par défaut
 
 Demande du propriétaire : Reverb et Delay allumés, en léger, sur tous les presets cliqués (sinon le son est plat et
 sec). `SwellKeysTests` : **648 / 648** synthétiques, **756 / 756** sur `Banque & preset` (726 / 726 en `--quick`).
