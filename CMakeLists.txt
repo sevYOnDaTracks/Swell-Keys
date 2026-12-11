@@ -85,6 +85,7 @@ set(SWELL_KEYS_SOURCES
     Source/Engine/SampleEngine/Instrument.cpp
     Source/Engine/SampleEngine/InstrumentLoader.cpp
     Source/Engine/SampleEngine/SampleAnalysis.cpp
+    Source/Engine/SampleEngine/SampleDecode.cpp
     Source/Engine/VoiceManager/Voice.cpp
     Source/Engine/VoiceManager/VoiceManager.cpp
     Source/Engine/Streaming/DiskStreamer.cpp

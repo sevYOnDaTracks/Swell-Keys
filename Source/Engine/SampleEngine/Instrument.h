@@ -1,12 +1,16 @@
 #pragma once
 #include "../SampleMapping/KeyMap.h"
+#include "../Streaming/DiskStreamer.h"
 #include <juce_audio_basics/juce_audio_basics.h>
+#include <optional>
 
 namespace swellkeys
 {
 // Decoded audio of one sample, kept in RAM. 16-bit sources stay 16-bit (half the memory of float, lossless);
 // other sources are stored as float. Planar, with zero padding around the data so the interpolator can read
 // index-1 .. index+2 anywhere without bounds checks.
+// A streamed sample ('stream' set) only keeps frames [0, numFrames) in RAM: the playback start plus the preload.
+// The voice reads frames [numFrames, endFrame) from a DiskStreamer channel.
 struct SampleData
 {
     static constexpr int kPadBefore = 4, kPadAfter = 8;
@@ -15,14 +19,16 @@ struct SampleData
     juce::HeapBlock<float> f32;
     bool isInt16 = true;
     int numChannels = 0;
-    juce::int64 numFrames = 0;      // frames of audio actually stored
+    juce::int64 numFrames = 0;      // frames of audio actually stored in RAM (streamed: the resident part only)
     double sampleRate = 44100;
     juce::int64 startFrame = 0;     // playback starts here (leading silence skipped, non-destructive)
-    juce::int64 endFrame = 0;       // playback ends here (exclusive)
+    juce::int64 endFrame = 0;       // playback ends here (exclusive); the file length, also when streamed
     bool hasLoop = false;
     juce::int64 loopStart = 0, loopEnd = 0;
     juce::String relativePath;
+    StreamSource::Ptr stream;       // set: the rest of the file is streamed from disk (never for looped samples)
 
+    bool isStreamed() const noexcept { return stream != nullptr; }
     const juce::int16* channel16 (int c) const noexcept { return i16.get() + (size_t) juce::jmin (c, numChannels - 1) * (size_t) stride() + kPadBefore; }
     const float* channel32 (int c) const noexcept       { return f32.get() + (size_t) juce::jmin (c, numChannels - 1) * (size_t) stride() + kPadBefore; }
     juce::int64 stride() const noexcept { return numFrames + kPadBefore + kPadAfter; }
@@ -44,12 +50,21 @@ public:
     float levelGainDb = 0.0f;
     int lowestRoot = 0, highestRoot = 127;
     juce::StringArray missingFiles;  // listed in the UI, the rest of the instrument still plays
+    // Held while the instrument has streamed samples: keeps the process-wide streamer (and its channels) alive.
+    std::optional<juce::SharedResourcePointer<DiskStreamer>> streamer;
 
+    // RAM used by the samples (for streamed samples, the resident part only).
     size_t memoryBytes() const noexcept
     {
         size_t b = 0;
         for (auto& s : samples) b += s.bytes();
         return b;
+    }
+    int streamedSampleCount() const noexcept
+    {
+        int n = 0;
+        for (auto& s : samples) n += s.isStreamed();
+        return n;
     }
 };
 }

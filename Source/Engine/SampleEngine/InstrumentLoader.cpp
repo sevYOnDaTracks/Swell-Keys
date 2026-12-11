@@ -1,5 +1,6 @@
 #include "InstrumentLoader.h"
 #include "SampleAnalysis.h"
+#include "SampleDecode.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <algorithm>
 
@@ -7,63 +8,90 @@ namespace swellkeys
 {
 namespace
 {
-bool decode (juce::AudioFormatManager& fm, const juce::File& file, SampleData& out, std::vector<std::vector<float>>& analysisCopy)
-{
-    std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file));
-    if (reader == nullptr || reader->lengthInSamples <= 0 || reader->numChannels == 0) return false;
-    const int numCh = (int) juce::jmin (2u, reader->numChannels);
-    const auto frames = reader->lengthInSamples;
-    if (frames > (juce::int64) 48000 * 60 * 10) return false;   // > 10 minutes: not a keyboard sample, refuse to load in RAM
+constexpr juce::int64 kMaxFrames = (juce::int64) 48000 * 60 * 10;   // > 10 minutes: not a keyboard sample, refused
+constexpr juce::int64 kStreamMarginFrames = 4096;                   // streaming less than this after the preload is not worth a channel
 
+// Decodes frames [0, framesToKeep) of the reader into 'out' (framesToKeep <= file length). When 'analysisCopy' is
+// given it receives the same frames as float for the analysis.
+bool decodeFrames (juce::AudioFormatReader& reader, SampleData& out, juce::int64 framesToKeep, std::vector<std::vector<float>>* analysisCopy)
+{
+    const int numCh = decode::channelsFor (reader);
     out.numChannels = numCh;
-    out.numFrames = frames;
-    out.sampleRate = reader->sampleRate;
-    out.isInt16 = (! reader->usesFloatingPointData) && reader->bitsPerSample <= 16;
+    out.numFrames = framesToKeep;
+    out.sampleRate = reader.sampleRate;
+    out.isInt16 = decode::storesInt16 (reader);
     const auto total = (size_t) out.stride() * (size_t) numCh;
     if (out.isInt16) out.i16.calloc (total); else out.f32.calloc (total);
+    if (analysisCopy != nullptr) analysisCopy->assign ((size_t) numCh, std::vector<float> ((size_t) framesToKeep));
 
-    analysisCopy.assign ((size_t) numCh, std::vector<float> ((size_t) frames));
     constexpr int chunk = 65536;
     juce::AudioBuffer<float> fbuf (numCh, chunk);
     juce::HeapBlock<int> ibuf ((size_t) chunk * 2);
-    for (juce::int64 pos = 0; pos < frames; pos += chunk)
+    for (juce::int64 pos = 0; pos < framesToKeep; pos += chunk)
     {
-        const int n = (int) juce::jmin<juce::int64> (chunk, frames - pos);
+        const int n = (int) juce::jmin<juce::int64> (chunk, framesToKeep - pos);
         if (out.isInt16)
         {
-            int* dest[2] = { ibuf.get(), ibuf.get() + chunk };
-            if (! reader->read (dest, numCh, pos, n, false)) return false;
-            for (int c = 0; c < numCh; ++c)
-            {
-                auto* d = out.i16.get() + (size_t) c * (size_t) out.stride() + SampleData::kPadBefore + (size_t) pos;
-                for (int i = 0; i < n; ++i)
-                {
-                    const auto v = (juce::int16) (dest[c][i] >> 16);   // JUCE returns left-justified 32-bit ints
-                    d[i] = v;
-                    analysisCopy[(size_t) c][(size_t) (pos + i)] = (float) v * (1.0f / 32768.0f);
-                }
-            }
+            juce::int16* d[2];
+            for (int c = 0; c < numCh; ++c) d[c] = out.i16.get() + (size_t) c * (size_t) out.stride() + SampleData::kPadBefore + (size_t) pos;
+            if (! decode::readInt16 (reader, numCh, pos, n, ibuf.get(), d)) return false;
+            if (analysisCopy != nullptr)
+                for (int c = 0; c < numCh; ++c)
+                    for (int i = 0; i < n; ++i) (*analysisCopy)[(size_t) c][(size_t) (pos + i)] = (float) d[c][i] * (1.0f / 32768.0f);
         }
         else
         {
-            if (! reader->read (&fbuf, 0, n, pos, true, numCh > 1)) return false;
-            for (int c = 0; c < numCh; ++c)
-            {
-                auto* d = out.f32.get() + (size_t) c * (size_t) out.stride() + SampleData::kPadBefore + (size_t) pos;
-                const auto* s = fbuf.getReadPointer (c);
-                for (int i = 0; i < n; ++i)
-                {
-                    const float v = std::isfinite (s[i]) ? juce::jlimit (-4.0f, 4.0f, s[i]) : 0.0f;   // sanitise corrupt floats
-                    d[i] = v;
-                    analysisCopy[(size_t) c][(size_t) (pos + i)] = v;
-                }
-            }
+            float* d[2];
+            for (int c = 0; c < numCh; ++c) d[c] = out.f32.get() + (size_t) c * (size_t) out.stride() + SampleData::kPadBefore + (size_t) pos;
+            if (! decode::readFloat (reader, numCh, pos, n, fbuf, d)) return false;
+            if (analysisCopy != nullptr)
+                for (int c = 0; c < numCh; ++c) std::copy (d[c], d[c] + n, (*analysisCopy)[(size_t) c].begin() + pos);
         }
     }
     out.startFrame = 0;
-    out.endFrame = frames;
+    out.endFrame = framesToKeep;
     return true;
 }
+
+// Keeps only frames [0, keep) of a fully decoded sample (same values, smaller block).
+void shrinkTo (SampleData& d, juce::int64 keep)
+{
+    SampleData small;
+    small.isInt16 = d.isInt16;
+    small.numChannels = d.numChannels;
+    small.numFrames = keep;
+    const auto total = (size_t) small.stride() * (size_t) d.numChannels;
+    if (d.isInt16) small.i16.calloc (total); else small.f32.calloc (total);
+    for (int c = 0; c < d.numChannels; ++c)
+    {
+        const auto from = (size_t) c * (size_t) d.stride() + SampleData::kPadBefore;
+        const auto to = (size_t) c * (size_t) small.stride() + SampleData::kPadBefore;
+        if (d.isInt16) std::copy (d.i16.get() + from, d.i16.get() + from + (size_t) keep, small.i16.get() + to);
+        else           std::copy (d.f32.get() + from, d.f32.get() + from + (size_t) keep, small.f32.get() + to);
+    }
+    d.i16 = std::move (small.i16);
+    d.f32 = std::move (small.f32);
+    d.numFrames = keep;
+}
+
+bool loopIsUsable (const SampleFileInfo& info, juce::int64 startFrame, juce::int64 totalFrames)
+{
+    return info.hasLoop && info.loopType == 0 /* only forward loops are supported yet */ && info.loopEnd <= totalFrames
+        && info.loopStart >= startFrame && info.loopEnd - info.loopStart >= 16;
+}
+
+juce::int64 playbackStart (const LoadOptions& opt, const SampleAnalysis& a, juce::int64 totalFrames)
+{
+    return opt.trimLeadingSilence ? juce::jlimit<juce::int64> (0, juce::jmax<juce::int64> (0, totalFrames - 16), a.onsetFrame) : 0;
+}
+}
+
+juce::int64 estimateDecodedBytes (const InstrumentEntry& entry)
+{
+    juce::int64 b = 0;
+    for (auto& s : entry.samples)
+        b += s.info.numFrames * juce::jlimit (1, 2, s.info.numChannels) * ((s.info.isFloat || s.info.bitsPerSample > 16) ? 4 : 2);
+    return b;
 }
 
 void finaliseInstrument (Instrument& inst, const std::vector<int>& roots, const std::vector<int>& vels, const std::vector<int>& rrs,
@@ -129,6 +157,15 @@ LoadResult loadInstrument (const InstrumentEntry& entry, const juce::File& root,
     juce::AudioFormatManager fm;
     fm.registerBasicFormats();
 
+    // Streaming is decided per instrument (automatic: by its decoded size), then per sample (long enough, not looped).
+    const bool streamInstrument = opt.streaming == StreamingMode::always
+                               || (opt.streaming == StreamingMode::automatic && estimateDecodedBytes (entry) > opt.streamAboveBytes);
+    const juce::int64 preload = juce::jmax (256, opt.preloadFrames);
+    auto streamable = [&] (const SampleFileInfo& info, juce::int64 start, juce::int64 total)
+    {
+        return streamInstrument && ! loopIsUsable (info, start, total) && total > start + preload + kStreamMarginFrames;
+    };
+
     std::vector<int> roots, vels, rrs;
     std::vector<bool> rel;
     std::vector<float> tunes;
@@ -143,19 +180,62 @@ LoadResult loadInstrument (const InstrumentEntry& entry, const juce::File& root,
         const auto file = root.getChildFile (s.relativePath);
         SampleData data;
         data.relativePath = s.relativePath;
-        if (s.rootNote < 0 || ! file.existsAsFile() || ! decode (fm, file, data, copy))
+        std::unique_ptr<juce::AudioFormatReader> reader;
+        if (s.rootNote >= 0 && file.existsAsFile()) reader.reset (fm.createReaderFor (file));
+        if (reader == nullptr || reader->lengthInSamples <= 0 || reader->numChannels == 0 || reader->lengthInSamples > kMaxFrames)
         {
             inst->missingFiles.add (s.relativePath);
             continue;
         }
-        std::vector<const float*> chans;
-        for (auto& c : copy) chans.push_back (c.data());
-        auto a = analyseSample (chans.data(), (int) chans.size(), data.numFrames, data.sampleRate, s.rootNote);
-        result.analyses.emplace_back (s.relativePath, a);
+        const auto total = reader->lengthInSamples;
 
-        if (opt.trimLeadingSilence) data.startFrame = juce::jlimit<juce::int64> (0, juce::jmax<juce::int64> (0, data.numFrames - 16), a.onsetFrame);
-        data.endFrame = data.numFrames;
-        if (s.info.hasLoop && s.info.loopType == 0 /* only forward loops are supported yet */ && s.info.loopEnd <= data.numFrames && s.info.loopStart >= data.startFrame && s.info.loopEnd - s.info.loopStart >= 16)
+        SampleAnalysis a;
+        bool fresh = true, ok = false;
+        juce::int64 start = 0;
+        if (streamInstrument && s.analysis.done && streamable (s.info, playbackStart (opt, s.analysis, total), total))
+        {
+            // Analysis cached by the index: only the resident part is read from the disk.
+            a = s.analysis;
+            fresh = false;
+            start = playbackStart (opt, a, total);
+            ok = decodeFrames (*reader, data, start + preload, nullptr);
+        }
+        else
+        {
+            ok = decodeFrames (*reader, data, total, &copy);
+            if (ok)
+            {
+                std::vector<const float*> chans;
+                for (auto& c : copy) chans.push_back (c.data());
+                a = analyseSample (chans.data(), (int) chans.size(), total, data.sampleRate, s.rootNote);
+                start = playbackStart (opt, a, total);
+                if (streamable (s.info, start, total)) shrinkTo (data, start + preload);
+            }
+        }
+        copy.clear();
+        if (! ok)
+        {
+            inst->missingFiles.add (s.relativePath);
+            continue;
+        }
+        if (fresh) result.analyses.emplace_back (s.relativePath, a);
+
+        data.startFrame = start;
+        data.endFrame = total;
+        if (data.numFrames < total)
+        {
+            auto src = StreamSource::Ptr (new StreamSource());
+            src->file = file;
+            src->fileSize = file.getSize();
+            src->modTime = file.getLastModificationTime().toMilliseconds();
+            src->totalFrames = total;
+            src->firstStreamedFrame = data.numFrames;
+            src->numChannels = data.numChannels;
+            src->isInt16 = data.isInt16;
+            src->sampleRate = data.sampleRate;
+            data.stream = src;
+        }
+        else if (loopIsUsable (s.info, start, total))
         {
             data.hasLoop = true; data.loopStart = s.info.loopStart; data.loopEnd = s.info.loopEnd;
         }
@@ -173,6 +253,11 @@ LoadResult loadInstrument (const InstrumentEntry& entry, const juce::File& root,
         return result;
     }
     finaliseInstrument (*inst, roots, vels, rrs, rel, tunes, analyses, opt);
+    if (inst->streamedSampleCount() > 0)
+    {
+        inst->streamer.emplace();
+        (*inst->streamer)->ensureReady();   // first streamed instrument of the process: allocates the channels (not on the audio thread)
+    }
     if (progress != nullptr) progress->store (1.0f);
     result.instrument = inst;
     return result;
