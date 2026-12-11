@@ -13,7 +13,10 @@ public:
 
     explicit UserData (juce::File file = {});     // empty = support folder / UserData.json
     void setFile (const juce::File&);              // tests
-    void reload();
+    void reload();                                 // re-reads the file (getters use the last read / written state)
+    juce::File getFile() const { return location(); }
+    // Trimmed, without empty entries, unique ignoring case (the first spelling wins).
+    static juce::StringArray cleanTags (const juce::StringArray&);
 
     bool isFavourite (const juce::String& key) const;
     void setFavourite (const juce::String& key, bool);
@@ -31,9 +34,12 @@ public:
 
 private:
     template <typename Fn> void modify (Fn&&);     // reload, apply, save
+    bool loadFromDisk();                           // true when the file exists but cannot be read (corrupt)
     void readFrom (const juce::var&);
     juce::var toVar() const;
+    juce::File location() const;                   // 'file', or the default one in the support folder
     juce::File file;
+    juce::NamedValueSet extra;                     // top-level keys of a newer version, written back untouched
     juce::StringArray favs, recent;
     std::map<juce::String, juce::StringArray> tags;
 };
