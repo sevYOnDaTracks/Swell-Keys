@@ -157,45 +157,50 @@ void readStreamed (const SampleData& s, juce::int64 frames, std::vector<float>& 
 }
 }
 
-float estimateLoudPlayingPeakDb (const Instrument& inst)
+std::vector<LoudGesture> loudPlayingGestures()
 {
-    // Short renders of what a pianist plays loud, at velocity 127, straight from the decoded samples: the key map,
-    // layered zones and round robins choose the samples exactly as the voices do; the default envelope (its 0.3 ms
-    // minimum attack, then flat at full level), linear interpolation at 48 kHz. Validated against the engine: the
-    // same gestures rendered by the plugin peak within 0.1 dB of this estimate (Tests/LevelTests.cpp). Streamed
-    // samples are read past their resident part from their files, so RAM, streamed and cached loads agree whatever
-    // the preload setting.
-    constexpr double rate = 48000.0;
-    struct Note { int key; int at; };
-    struct Gesture { std::vector<Note> notes; int length; };
-
     // Gestures: two-hand chords (open left hand + close right hand, major and minor) on every root of the two lower
     // octaves; ten adjacent keys (palm / forearm cluster) anywhere in the middle register; pedalled arpeggios over
     // four octaves, a note every 40 ms. Each is followed long enough (1.25 s) for slow attacks and sustained sounds
     // whose partials drift into phase to reach their peak.
+    constexpr double rate = LoudGesture::kRate;
     const int hold = (int) (1.25 * rate), arpStep = (int) (0.04 * rate);
-    std::vector<Gesture> gestures;
+    std::vector<LoudGesture> gestures;
     const int shapes[2][10] = { { 0, 7, 12, 16, 19, 24, 28, 31, 36, 40 }, { 0, 7, 12, 15, 19, 24, 27, 31, 36, 39 } };
     for (auto& shape : shapes)
         for (int base = 28; base <= 48; ++base)
         {
-            Gesture g { {}, hold };
+            LoudGesture g { {}, hold };
             for (int iv : shape) g.notes.push_back ({ base + iv, 0 });
             gestures.push_back (std::move (g));
         }
     for (int base = 48; base <= 75; ++base)
     {
-        Gesture g { {}, hold };
+        LoudGesture g { {}, hold };
         for (int k = 0; k < 10; ++k) g.notes.push_back ({ base + k, 0 });
         gestures.push_back (std::move (g));
     }
     for (int base = 28; base <= 48; base += 4)
     {
-        Gesture g { {}, 15 * arpStep + hold };
+        LoudGesture g { {}, 15 * arpStep + hold };
         const int tones[] = { 0, 4, 7 };
         for (int i = 0; i < 16; ++i) g.notes.push_back ({ base + 12 * (i / 3) + tones[i % 3], i * arpStep });
         gestures.push_back (std::move (g));
     }
+    return gestures;
+}
+
+float estimateLoudPlayingPeakDb (const Instrument& inst) { return estimateGesturePeakDb (inst, loudPlayingGestures()); }
+
+float estimateGesturePeakDb (const Instrument& inst, const std::vector<LoudGesture>& gestures)
+{
+    // Short renders of what a pianist plays loud, at velocity 127, straight from the decoded samples: the key map,
+    // layered zones and round robins choose the samples exactly as the voices do; the default envelope (its 0.3 ms
+    // minimum attack, then flat at full level), linear interpolation at 48 kHz (the engine uses Hermite interpolation
+    // at the host rate: Tests/LevelTests.cpp checks the rendered peaks against this estimate at 48 kHz and between
+    // 44.1, 48 and 96 kHz). Streamed samples are read past their resident part from their files, so RAM, streamed and
+    // cached loads agree whatever the preload setting.
+    constexpr double rate = LoudGesture::kRate;
 
     // Round robins: every step of the rotation (all keys on the same step), up to four.
     int cand[KeyMap::kMaxCandidates];
@@ -214,6 +219,7 @@ float estimateLoudPlayingPeakDb (const Instrument& inst)
         for (int gi = 0; gi < (int) gestures.size(); ++gi)
             for (auto& note : gestures[(size_t) gi].notes)
             {
+                if (! juce::isPositiveAndBelow (note.key, 128) || note.at < 0) continue;
                 const int n = inst.keyMap.find (inst.zones, note.key, 127, false, cand);
                 bool rr = false;
                 for (int i = 0; i < n; ++i) rr |= inst.zones[(size_t) cand[i]].roundRobin > 0;

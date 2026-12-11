@@ -59,8 +59,10 @@ Résultats mesurés et défauts corrigés : `Documentation/TEST_REPORT.md`.
 - Égalisation : chaque instrument est amené au même volume d'attaque (note seule, −25 dB RMS, médiane du médium),
   **sauf si cela le ferait saturer en jeu fort**. Au chargement, le plugin estime à partir des samples la crête
   d'accords à deux mains, de clusters de 10 touches et d'arpèges à la pédale joués à vélocité 127, et baisse le gain
-  pour qu'elle reste à −2 dBFS (≈ 80 ms par instrument, aucun nom codé en dur). Les instruments à forte crête
-  (maillets, plucks) sonnent donc plus bas sur une note seule que les pianos : c'est le prix d'aucune saturation.
+  pour qu'elle reste à −2 dBFS (≈ 80 ms par instrument, aucun nom codé en dur). Ces −2 dBFS ne valent que pour ces
+  gestes : un glissando rapide ou un cluster plus large peut monter jusqu’à environ −0,7 dBFS (mesuré), toujours sous 0 dBFS.
+  Les instruments à forte crête (maillets, plucks) sonnent donc plus bas sur une note seule que les pianos : c'est
+  le prix d'aucune saturation (seul réglage : `LoadOptions::maxLoudPlayingPeakDb`).
 - Limiteur de sécurité en toute fin de chaîne (plafond −0,3 dBFS, latence 0) : inactif et bit-exact en jeu normal,
   il ne sert que dans les cas extrêmes (20 notes fortissimo avec le volume master à +6 dB).
 - Mesures avant / après pour les 34 instruments : `Documentation/TEST_REPORT.md`.

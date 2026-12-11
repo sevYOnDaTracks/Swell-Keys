@@ -48,6 +48,17 @@ LoadResult loadInstrument (const InstrumentEntry& entry, const juce::File& libra
 // -150 if nothing sounds.
 float estimateLoudPlayingPeakDb (const Instrument&);
 
+// The gestures behind that estimate, and the same estimate for any list of gestures (tests: compare with the engine).
+struct LoudGesture
+{
+    static constexpr double kRate = 48000.0;   // the estimate's render rate (frames below)
+    struct Note { int key; int at; };          // struck at velocity 127, held to the end of the gesture
+    std::vector<Note> notes;
+    int length = 0;
+};
+std::vector<LoudGesture> loudPlayingGestures();
+float estimateGesturePeakDb (const Instrument&, const std::vector<LoudGesture>&);
+
 // Decoded size in RAM of every sample of the entry if nothing were streamed (from the scanned headers).
 juce::int64 estimateDecodedBytes (const InstrumentEntry&);
 

@@ -13,6 +13,8 @@
 #include "Library/Metadata/DisplayNames.h"
 #include "TestCommon.h"
 
+float standaloneLimiterPeak (float inputDb);   // Tests/StandaloneHeaders.cpp
+
 using namespace swellkeys;
 
 namespace
@@ -119,6 +121,37 @@ Events singleNote()
     return { { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 127) }, { (int) (1.5 * kSr), juce::MidiMessage::noteOff (1, 60) } };
 }
 
+// Gestures the loader does not estimate (it renders chords, ten-key clusters and pedalled arpeggios): a 20-key white
+// glissando up from C3, a note every 30 ms, every key held; twelve adjacent keys (C4..B4).
+Events glissando()
+{
+    Events ev;
+    int key = 48;
+    for (int i = 0; i < 20; ++i)
+    {
+        ev.push_back ({ i * (int) (0.03 * kSr), juce::MidiMessage::noteOn (1, key, (juce::uint8) 127) });
+        key += (key % 12 == 4 || key % 12 == 11) ? 1 : 2;   // white keys
+    }
+    ev.push_back ({ (int) (2.0 * kSr), juce::MidiMessage::allNotesOff (1) });
+    return ev;
+}
+
+Events twelveKeyCluster()
+{
+    Events ev;
+    for (int k = 60; k < 72; ++k) ev.push_back ({ 0, juce::MidiMessage::noteOn (1, k, (juce::uint8) 127) });
+    ev.push_back ({ (int) (1.5 * kSr), juce::MidiMessage::allNotesOff (1) });
+    return ev;
+}
+
+// The same events at another host rate (same times in seconds).
+Events atRate (const Events& ev, double rate)
+{
+    Events out;
+    for (auto& [t, m] : ev) out.push_back ({ (int) std::llround (t * rate / kSr), m });
+    return out;
+}
+
 struct Peaks
 {
     float chord = 0, cluster = 0, arpeggio = 0, single = 0;   // linear
@@ -136,6 +169,12 @@ struct InstrumentLevels
     Peaks dry, fx;
     juce::int64 limitedSamples = -1;            // samples the output limiter reduced during the scenarios (0 expected)
     float extremeLimited = 0, extremeOpen = 0;   // 20 notes ff, master +6 dB, effects on: with / without the limiter
+    float glissando = 0, cluster12 = 0;          // gestures outside the estimate, dry, limiter off (linear)
+    // The estimated gestures (two-hand chord on C2, ten-key cluster on C4: exactly two of the estimator's gestures)
+    // rendered dry, limiter off, at 48 kHz (the estimator's rate) and at other host rates (Hermite interpolation).
+    struct AtRate { double rate; float chord, cluster; };
+    std::vector<AtRate> rates;
+    float estChord = -150, estCluster = -150;   // the loader's estimate of those two exact gestures, after the level gain (dB)
 };
 
 Events twentyNotes()
@@ -196,6 +235,15 @@ InstrumentLevels measureInstrument (const juce::String& id)
         const float again = estimateLoudPlayingPeakDb (*inst) + inst->levelGainDb;
         L.estimateMs = juce::Time::getMillisecondCounterHiRes() - t0;
         if (std::abs (again - L.estimatedPeakDb) > 0.001f) L.error = "estimate not reproducible";
+        auto exact = [&] (const Events& ev)   // the note-ons of a scenario as one estimator gesture, held over the window
+        {
+            LoudGesture g;
+            g.length = 3 * kSr;
+            for (auto& [t, m] : ev) if (m.isNoteOn()) g.notes.push_back ({ m.getNoteNumber(), t });
+            return estimateGesturePeakDb (*inst, { g }) + inst->levelGainDb;
+        };
+        L.estChord = exact (twoHandChord());
+        L.estCluster = exact (middleCluster());
     }
     const float revOn = param (p, params::id::revOn), dlyOn = param (p, params::id::dlyOn);
     if (revOn < 0.5f && dlyOn < 0.5f) L.error = "the instrument preset has no effect on";
@@ -208,6 +256,38 @@ InstrumentLevels measureInstrument (const juce::String& id)
     renderProc (p, {}, kSr / 2);   // the effects wake up (20 ms fade-in)
     L.fx = playScenarios (p, nullptr);
     L.limitedSamples = p.getLimitedSampleCount();
+
+    // Dry, limiter off (raw instrument level): the gestures outside the estimate, then the estimated ones at several
+    // host rates (the estimator always renders at 48 kHz with linear interpolation).
+    setParam (p, params::id::revOn, 0.0f);
+    setParam (p, params::id::dlyOn, 0.0f);
+    p.setOutputLimiterEnabled (false);
+    renderProc (p, {}, kSr / 2);
+    auto rawPeak = [&] (const Events& ev, double rate)
+    {
+        auto events = ev;
+        const int window = (int) (3 * rate);
+        events.push_back ({ window, juce::MidiMessage::allSoundOff (1) });
+        const auto out = renderProc (p, events, window + (int) rate);
+        return allFinite (out) ? peakOf (out, 0, (size_t) window) : 1.0e9f;
+    };
+    L.glissando = rawPeak (glissando(), kSr);
+    L.cluster12 = rawPeak (twelveKeyCluster(), kSr);
+    for (double rate : { 48000.0, 44100.0, 96000.0 })
+    {
+        p.releaseResources();
+        p.setPlayConfigDetails (0, 2, rate, 512);
+        p.prepareToPlay (rate, 512);
+        renderProc (p, {}, 512);
+        L.rates.push_back ({ rate, rawPeak (atRate (twoHandChord(), rate), rate), rawPeak (atRate (middleCluster(), rate), rate) });
+    }
+    p.releaseResources();
+    p.setPlayConfigDetails (0, 2, kSr, 512);
+    p.prepareToPlay (kSr, 512);
+    p.setOutputLimiterEnabled (true);
+    setParam (p, params::id::revOn, revOn);
+    setParam (p, params::id::dlyOn, dlyOn);
+    renderProc (p, {}, kSr / 2);
 
     // Extreme case for the safety limiter: 20 notes fortissimo, master volume at its maximum (+6 dB).
     setParam (p, params::id::masterVolume, 6.0f);
@@ -453,6 +533,48 @@ void testOutputLimiter()
         check (maxRise < 0.02f && exactAgain && same (lim.getGain(), 1.0f), "smooth release back to unity, then bit-exact again",
                "largest gain rise per 100 samples " + juce::String (maxRise, 4));
     }
+    // Rounding: the gain applied must keep the rounded product at or below the ceiling. Computing it as 1 - (1 - c / a)
+    // overshot by an ulp or two (0.96605104 for a ceiling of 0.96605086), and a sample less than 0.0001 dB above
+    // the ceiling was not limited at all (its reduction snapped back to unity). Every float just above the ceiling,
+    // then random levels up to +24 dBFS, from an idle limiter and in the middle of a release.
+    {
+        int over = 0, tested = 0;
+        float worstOut = 0.0f;
+        auto probe = [&] (OutputLimiter& lim, float a, float b)
+        {
+            float l = a, r = b;
+            lim.process (&l, &r, 1);
+            ++tested;
+            const float out = std::max (std::abs (l), std::abs (r));
+            worstOut = std::max (worstOut, out);
+            over += out > ceiling;
+        };
+        float a = ceiling;
+        for (int k = 0; k < 2000; ++k)
+        {
+            a = std::nextafter (a, 2.0f);
+            OutputLimiter idle; idle.prepare (kSr);
+            probe (idle, a, -a * 0.5f);
+            OutputLimiter idleMono; idleMono.prepare (kSr);
+            float m = -a;
+            idleMono.process (&m, nullptr, 1);
+            ++tested;
+            over += std::abs (m) > ceiling;
+        }
+        juce::Random rr (5);
+        OutputLimiter running; running.prepare (kSr);
+        for (int k = 0; k < 200000; ++k)
+        {
+            OutputLimiter idle; idle.prepare (kSr);
+            const float v = ceiling * juce::Decibels::decibelsToGain (rr.nextFloat() * 24.3f);
+            probe (idle, v, rr.nextFloat() * v);
+            probe (running, rr.nextBool() ? v : -v, rr.nextFloat() * v);   // release in progress, new overs
+        }
+        check (over == 0, "rounding: no finite sample ends above the ceiling, even by one ulp",
+               juce::String (over) + " over of " + juce::String (tested) + "; highest output " + juce::String (worstOut, 8) + " for a ceiling of "
+                   + juce::String (ceiling, 8));
+        check (standaloneLimiterPeak (8.0f) <= ceiling, "OutputLimiter.h compiles on its own (first include of its translation unit)");
+    }
     // Zero latency, mono, non-finite input never sticks.
     {
         std::vector<float> m (1000, 0.0f);
@@ -466,6 +588,43 @@ void testOutputLimiter()
         lim.process (l.data(), r.data(), 512);
         check (same (lim.getGain(), 1.0f) && same (l[100], 0.1f), "non-finite input does not leave the gain stuck (the processor clears such blocks)");
     }
+}
+
+// With the default automatic streaming no instrument of a normal library streams, so the estimator's path that reads
+// streamed samples from their files only runs with streaming forced on: every instrument loaded streamed (short
+// preload), without and with cached analyses, must give exactly the RAM estimate and level.
+void testRealLibraryStreamedEstimate (const juce::StringArray& ids)
+{
+    SwellKeysProcessor p;
+    waitUntil ([&] { return p.getLibrary().hasScanned(); }, 60000);
+    auto model = p.getLibrary().model();
+    int compared = 0, identical = 0, streamedInstruments = 0;
+    juce::String mismatches;
+    for (auto& id : ids)
+    {
+        const InstrumentEntry* entry = nullptr;
+        for (auto& e : model->instruments) if (e.id == id) entry = &e;
+        if (entry == nullptr) continue;
+        LoadOptions ram; ram.streaming = StreamingMode::off;
+        LoadOptions st; st.streaming = StreamingMode::always; st.preloadFrames = 4096;
+        auto a = loadInstrument (*entry, entry->libraryRoot, ram, {}, nullptr);
+        auto b = loadInstrument (*entry, entry->libraryRoot, st, {}, nullptr);
+        auto cachedEntry = *entry;
+        for (auto& smp : cachedEntry.samples)
+            for (auto& [path, an] : a.analyses) if (path == smp.relativePath) smp.analysis = an;
+        auto c = loadInstrument (cachedEntry, entry->libraryRoot, st, {}, nullptr);
+        ++compared;
+        if (a.instrument == nullptr || b.instrument == nullptr || c.instrument == nullptr) { mismatches << " " << id << " (load)"; continue; }
+        streamedInstruments += b.instrument->streamedSampleCount() > 0 && c.instrument->streamedSampleCount() > 0;
+        const float ea = estimateLoudPlayingPeakDb (*a.instrument);
+        const bool ok = b.instrument->streamedSampleCount() > 0 && same (ea, estimateLoudPlayingPeakDb (*b.instrument)) && same (ea, estimateLoudPlayingPeakDb (*c.instrument))
+                        && same (a.instrument->levelGainDb, b.instrument->levelGainDb) && same (a.instrument->levelGainDb, c.instrument->levelGainDb);
+        identical += ok;
+        if (! ok) mismatches << " " << id;
+    }
+    check (compared > 0 && identical == compared,
+           "real library, streaming forced on (preload 4096 frames, without and with cached analyses): same loud-playing estimate and level as in RAM",
+           juce::String (identical) + " of " + juce::String (compared) + " identical, " + juce::String (streamedInstruments) + " streamed" + mismatches);
 }
 
 void testRealLibrary (const juce::File& libraryRoot, bool quick)
@@ -535,6 +694,72 @@ void testRealLibrary (const juce::File& libraryRoot, bool quick)
                "with the limiter " + juce::String (db (worstLimited), 2) + " dBFS at most; without it " + juce::String (db (quietestOpen), 1) + " .. "
                    + juce::String (db (loudestOpen), 1) + " dBFS, " + juce::String (helped) + " of " + juce::String ((int) all.size()) + " instruments above 0 dBFS");
     }
+    // Gestures outside the estimate: no -2 dBFS promise there, but no clipping either (limiter off).
+    {
+        float worstOut = 0;
+        juce::String worstOutId, over2;
+        int above2 = 0;
+        for (auto& L : all)
+        {
+            const float w = std::max (L.glissando, L.cluster12);
+            if (w > worstOut) { worstOut = w; worstOutId = L.id; }
+            if (db (w) > LoadOptions().maxLoudPlayingPeakDb) { ++above2; over2 << " " << L.id.fromLastOccurrenceOf ("/", false, false) << " " << juce::String (db (w), 2); }
+        }
+        check (worstOut < 1.0f, "gestures outside the estimate (20-key glissando at 30 ms, 12-key cluster), dry, limiter off: below 0 dBFS",
+               "loudest " + worstOutId + " " + juce::String (db (worstOut), 2) + " dBFS; " + juce::String (above2) + " of " + juce::String ((int) all.size())
+                   + " instrument(s) above " + juce::String (LoadOptions().maxLoudPlayingPeakDb, 1) + " dBFS:" + over2);
+    }
+    // The estimator against the engine on the same two gestures at 48 kHz (its rate), dry, limiter off.
+    {
+        float worstOver = -200, worstGap = 0;
+        juce::String worstOverId, worstGapId;
+        bool complete = ! all.empty();
+        for (auto& L : all)
+        {
+            complete &= ! L.rates.empty() && L.estChord > -150.0f && L.estCluster > -150.0f;
+            if (L.rates.empty()) continue;
+            for (auto [rendered, est] : { std::pair { db (L.rates[0].chord), L.estChord }, std::pair { db (L.rates[0].cluster), L.estCluster } })
+            {
+                if (rendered - est > worstOver) { worstOver = rendered - est; worstOverId = L.id; }
+                if (std::abs (rendered - est) > worstGap) { worstGap = std::abs (rendered - est); worstGapId = L.id; }
+            }
+        }
+        check (complete && worstOver <= 0.1f, "estimate vs engine at 48 kHz on the same chord and cluster: the plugin never peaks more than 0.1 dB above the estimate",
+               "rendered - estimated at most " + juce::String (worstOver, 2) + " dB (" + worstOverId + "); largest difference either way "
+                   + juce::String (worstGap, 2) + " dB (" + worstGapId + ")");
+    }
+    // The estimator renders at 48 kHz with linear interpolation; the engine plays at the host rate with Hermite
+    // interpolation. Two of the estimated gestures (the chord on C2, the cluster on C4) rendered by the engine at
+    // 44.1, 48 and 96 kHz: same peak within 0.15 dB of the 48 kHz render, and never above the headroom target + 0.15 dB.
+    {
+        float worstShift = 0, loudest = -200;
+        juce::String worstShiftId, loudestAt;
+        bool complete = true;
+        for (auto& L : all)
+        {
+            complete &= L.rates.size() == 3;
+            if (L.rates.size() != 3) continue;
+            for (auto& r : L.rates)
+            {
+                const float shift = std::max (std::abs (db (r.chord) - db (L.rates[0].chord)), std::abs (db (r.cluster) - db (L.rates[0].cluster)));
+                if (shift > worstShift) { worstShift = shift; worstShiftId = L.id + " at " + juce::String (r.rate / 1000.0, 1) + " kHz"; }
+                const float pk = db (std::max (r.chord, r.cluster));
+                if (pk > loudest) { loudest = pk; loudestAt = L.id + " at " + juce::String (r.rate / 1000.0, 1) + " kHz"; }
+            }
+        }
+        check (complete && ! all.empty() && worstShift <= 0.15f && loudest <= LoadOptions().maxLoudPlayingPeakDb + 0.15f,
+               "host rate: the estimated chord and cluster peak the same at 44.1, 48 and 96 kHz (estimate at 48 kHz, linear; engine Hermite)",
+               "largest shift from 48 kHz " + juce::String (worstShift, 2) + " dB (" + worstShiftId + "), loudest " + juce::String (loudest, 2) + " dBFS (" + loudestAt + ")");
+    }
+    {
+        int capped = 0;
+        float smallest = 1.0e9f;
+        juce::String smallestId;
+        for (auto& L : all)
+            if (L.error.isEmpty() && L.headroomCutDb > 0.0f) { ++capped; if (L.headroomCutDb < smallest) { smallest = L.headroomCutDb; smallestId = L.id; } }
+        std::cout << "    capped by the loud-playing estimate: " << capped << " of " << all.size() << " instrument(s)"
+                  << (capped > 0 ? ", least " + smallestId + " " + juce::String (smallest, 2) + " dB" : juce::String()) << "\n";
+    }
     // Loudness matching: the loader's matched loudness (median attack RMS of the middle notes after the level gain),
     // and without the headroom cap (what the loudness match alone would give); the single C4 measured in the render.
     auto spreadOf = [] (std::vector<float> v)
@@ -564,6 +789,7 @@ void testRealLibrary (const juce::File& libraryRoot, bool quick)
         check (atTargetOrCap == (int) matched.size(), "every capped instrument is exactly at the headroom limit (as loud as it can be without clipping)",
                juce::String (atTargetOrCap) + " of " + juce::String ((int) matched.size()));
     }
+    testRealLibraryStreamedEstimate (ids);
     std::cout << "    loudest scenario: " << worstId << " at " << juce::String (db (worst), 1) << " dBFS; " << clipping << " instrument(s) at or above -1 dBFS\n";
     paths::setLibraryRootOverride ({});
 }

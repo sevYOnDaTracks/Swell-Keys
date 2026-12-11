@@ -1,5 +1,48 @@
 # Swell Keys — rapport de tests
 
+## Niveaux de sortie : revue (11 décembre 2026)
+
+`SwellKeysTests` : **721 / 721** synthétiques, **875 / 875** sur `Banque & preset` (**817 / 817** en `--quick`).
+
+Corrigé, avec un test de régression chacun :
+
+- **Limiteur : dépassement du plafond de quelques ulps.** Le gain était calculé comme `1 − (1 − c / a)` : le produit
+  arrondi pouvait finir au-dessus du plafond (0,96605104 pour 0,96605086), et un échantillon moins de 0,0001 dB
+  au-dessus du plafond n'était pas limité du tout (sa réduction retombait à zéro). Le gain est maintenant pris sur
+  le plafond, puis descendu d'un ulp tant que le produit arrondi le dépasse. Test : les 2 000 floats juste au-dessus
+  du plafond puis 400 000 niveaux aléatoires jusqu'à +24 dBFS, limiteur au repos et en plein retour : avant,
+  68 610 dépassements (jusqu'à 0,96606046) ; après, 0. Un échantillon infini n'est pas limité (le processeur vide
+  déjà un tel bloc, inchangé).
+- **`OutputLimiter.h` n'incluait que `juce_core`** alors qu'il utilise `juce::Decibels` (`juce_audio_basics`) : il ne
+  compilait que placé après les en-têtes audio. Test : `Tests/StandaloneHeaders.cpp`, où il est le premier include
+  (la compilation des tests échouait avant la correction).
+- **Validation estimation / moteur : l'affirmation « à 0,1 dB près » n'était pas testée.** Le chargeur expose
+  maintenant ses gestes (`loudPlayingGestures`, `estimateGesturePeakDb`). Sur l'accord et le cluster exacts des
+  tests, à 48 kHz, le plugin ne dépasse jamais l'estimation (au plus +0,00 dB) ; l'écart dans l'autre sens va
+  jusqu'à 0,43 dB (Uzi : l'estimation prend la pire rotation de round robin). L'estimation interpole linéairement
+  à 48 kHz, le moteur en Hermite à la fréquence de l'hôte : les mêmes gestes rendus à 44,1, 48 et 96 kHz ont la
+  même crête à 0,04 dB près (testé, 34 instruments).
+- **Chemin streamé de l'estimation jamais exercé sur la vraie bibliothèque** (en mode automatique aucun instrument
+  ne streame) : chaque instrument est maintenant aussi chargé en streaming forcé (préchargement 4 096 trames),
+  sans puis avec l'analyse en cache : estimation et gain identiques à la RAM pour les 34.
+
+Précisé (documentation corrigée, pas de changement de niveau) :
+
+- **−2 dBFS ne vaut que pour les gestes estimés** (accords à deux mains, clusters de 10 touches, arpèges à la
+  pédale). Hors de cet ensemble on peut monter plus haut : glissando de 20 touches blanches toutes les 30 ms (toutes
+  tenues) et cluster de 12 touches, à sec, limiteur coupé : jusqu'à −0,7 dBFS (Organic), 5 instruments sur 34
+  au-dessus de −2 dBFS ; la revue a mesuré jusqu'à −0,4 dBFS (Guitaret) sur son propre glissando. Toujours sous
+  0 dBFS (testé) ; le limiteur (−0,3 dBFS) reste le filet. Étendre les gestes estimés baisserait encore le niveau
+  des instruments concernés.
+- **Les 34 instruments sont plafonnés**, pas 33 : le moins touché, Long Notes, perd 0,29 dB (Sky Rhodes 0,73,
+  Piano/Space 0,88) ; tous sont exactement à −2,00 dBFS estimés.
+
+Non changé (décision produit) : **l'égalisation de volume est nettement moins bonne** (chiffres ci-dessous,
+confirmés par la revue : note seule C4 de 10,0 à 15,6 dB d'écart, médiane 3 à 4 dB plus bas ; Energy, Classic
+marimba, Phonia et Cliquer loin sous les autres). C'est le prix d'aucune saturation sur les gestes estimés ; le seul
+réglage est `LoadOptions::maxLoudPlayingPeakDb` (−2 dBFS). Le relever (le limiteur rattrape les extrêmes) ou
+limiter la baisse par instrument est un choix du propriétaire.
+
 ## Niveaux de sortie : plus aucune saturation en jeu fort (11 décembre 2026)
 
 `SwellKeysTests` : **719 / 719** synthétiques, **869 / 869** sur `Banque & preset` (**811 / 811** en `--quick`).
@@ -16,8 +59,9 @@ brièvement, à partir des samples eux-mêmes, ce qu'un pianiste joue fort : acc
 sur toutes les fondamentales de deux octaves, clusters de 10 touches partout dans le médium, arpèges de 16 notes
 à la pédale (un toutes les 40 ms), 1,25 s chacun, à vélocité 127, par le key map (couches, round robins) avec
 l'attaque minimale de l'enveloppe. Le gain de l'instrument est plafonné pour que ce pic estimé reste à −2 dBFS
-(`LoadOptions::maxLoudPlayingPeakDb`). Validation : sur les gestes exacts des tests, l'estimation tombe à 0,1 dB
-près du rendu du plugin pour les 34 instruments. Déterministe, 81 ms en moyenne par instrument (133 ms au plus),
+(`LoadOptions::maxLoudPlayingPeakDb`). Validation : sur les gestes exacts des tests, le rendu du plugin ne dépasse
+jamais l'estimation de plus de 0,1 dB (au plus 0,00 ; jusqu'à 0,43 dB sous elle avec des round robins) pour les 34
+instruments, et ne change pas entre 44,1, 48 et 96 kHz (revue ci-dessus). Déterministe, 81 ms en moyenne par instrument (133 ms au plus),
 aucune nouvelle valeur dans l'index : l'estimation lit les samples décodés (et, pour un sample streamé, la suite
 de son fichier sur le thread de chargement), donc le format de `LibraryIndex.json` ne change pas et le résultat
 est identique en RAM, en streaming (quel que soit le préchargement) et avec l'analyse en cache (testé).
@@ -67,8 +111,8 @@ Après correction, la crête la plus haute de toute la bibliothèque est −1,9 
 Les effets légers ajoutent au plus +1,0 dB de crête (Felt, accord). Le limiteur de sortie n'agit dans aucun de ces
 gestes (0 échantillon limité, testé).
 
-**Prix de la correction : l'égalisation de volume.** Ne pas saturer sur 10 notes fortissimo coûte du niveau à
-presque tous les instruments (un seul, Long Notes, n'avait que 0,3 dB à rendre ; le cas « instrument qui a de la
+**Prix de la correction : l'égalisation de volume.** Ne pas saturer sur 10 notes fortissimo coûte du niveau aux
+34 instruments (le moins touché, Long Notes, 0,3 dB ; le cas « instrument qui a de la
 marge » est testé sur un instrument synthétique, gain inchangé). Volume apparié : avant **−29,0 à −25,0 dB RMS**
 (4,0 dB d'écart, médiane −25,0), après **−36,2 à −25,3 dB RMS** (10,9 dB d'écart, médiane −28,8, 80 % central dans
 6,9 dB). Note seule C4 mesurée au rendu : avant −29,7 à −19,7 dB RMS (10,0 dB), après −38,4 à −22,8 (15,6 dB). Chaque
@@ -79,7 +123,7 @@ unique si le propriétaire préfère un autre compromis : `maxLoudPlayingPeakDb`
 **Limiteur de sécurité en sortie** (`Engine/Effects/OutputLimiter.h`, tout à la fin, après le volume master) :
 ajouté parce qu'il aide réellement dans les cas extrêmes et ne change rien au jeu normal. 20 notes fortissimo,
 volume master +6 dB, effets allumés : sans lui, les 34 instruments dépassent 0 dBFS (+0,1 à +6,6 dBFS) ; avec lui,
-jamais au-dessus de −0,3 dBFS. Latence 0 (un instrument ne doit pas retarder le clavier), gain stéréo lié, attaque
+jamais au-dessus de −0,3 dBFS (à l'ulp près depuis la revue ci-dessus). Latence 0 (un instrument ne doit pas retarder le clavier), gain stéréo lié, attaque
 instantanée, retour exponentiel (0,15 s), aucune allocation ni verrou. Au repos il ne multiplie même pas :
 **bit-exact** sous −0,3 dBFS (testé sur du bruit à −0,31 dBFS avec des blocs aléatoires, et sur les 34 instruments
 réels : 0 échantillon limité). Limites assumées : sans anticipation, les quelques échantillons qui montent au-dessus
