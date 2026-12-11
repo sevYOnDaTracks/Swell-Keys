@@ -1,0 +1,9 @@
+build/
+build-*/
+cmake-build-*/
+*.xcodeproj/
+.DS_Store
+._*
+# local link to the JUCE copy of Swell Balance (CI fetches JUCE 8.0.10)
+third_party/JUCE
+Tests/out/

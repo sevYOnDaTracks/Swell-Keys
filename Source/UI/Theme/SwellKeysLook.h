@@ -1,0 +1,42 @@
+#pragma once
+#include <juce_gui_basics/juce_gui_basics.h>
+
+namespace swellkeys::ui
+{
+// SWELL KEYS palette (graphite / champagne). Everything is drawn as vectors: sharp on Retina at any scale.
+namespace colours
+{
+inline const juce::Colour background { 0xff0b0d10 };
+inline const juce::Colour panel      { 0xff14171b };
+inline const juce::Colour surface    { 0xff1c2025 };
+inline const juce::Colour border     { 0xff30343b };
+inline const juce::Colour champagne  { 0xffd6b77d };
+inline const juce::Colour glow       { 0xfff1d49e };
+inline const juce::Colour text       { 0xfff4f2ed };
+inline const juce::Colour textDim    { 0xff95999f };
+inline const juce::Colour danger     { 0xffd9715f };
+}
+
+juce::Font uiFont (float height, bool bold = false);
+juce::Font displayFont (float height);   // headings: lighter, letter-spaced by the caller
+
+void drawSpacedText (juce::Graphics&, const juce::String&, juce::Rectangle<float>, juce::Font, float kerning, juce::Justification);
+
+class SwellKeysLook : public juce::LookAndFeel_V4
+{
+public:
+    SwellKeysLook();
+    void drawRotarySlider (juce::Graphics&, int x, int y, int w, int h, float pos, float start, float end, juce::Slider&) override;
+    void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool over, bool down) override;
+    void drawButtonText (juce::Graphics&, juce::TextButton&, bool over, bool down) override;
+    void drawComboBox (juce::Graphics&, int w, int h, bool down, int bx, int by, int bw, int bh, juce::ComboBox&) override;
+    juce::Font getComboBoxFont (juce::ComboBox&) override { return uiFont (14.0f); }
+    juce::Font getPopupMenuFont() override { return uiFont (15.0f); }
+    juce::Font getTextButtonFont (juce::TextButton&, int h) override { return uiFont (juce::jmin (15.0f, (float) h * 0.5f), true); }
+    void drawPopupMenuBackground (juce::Graphics&, int w, int h) override;
+    juce::Label* createSliderTextBox (juce::Slider&) override;
+    void drawLabel (juce::Graphics&, juce::Label&) override;
+    void drawTextEditorOutline (juce::Graphics&, int w, int h, juce::TextEditor&) override;
+    void fillTextEditorBackground (juce::Graphics&, int w, int h, juce::TextEditor&) override;
+};
+}

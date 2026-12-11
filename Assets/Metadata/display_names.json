@@ -1,0 +1,12 @@
+{
+  "formatVersion": 1,
+  "comment": "Display-only corrections. Folder names on disk are never changed. Keys are folder names (case-sensitive), relative to the library root. A library can override these with its own swellkeys_metadata.json at its root.",
+  "categories": {
+    "Percusive": "Percussive"
+  },
+  "instruments": {
+    "Piano/Undistingurshed": "Undistinguished",
+    "Plucks/Classic marimba": "Classic Marimba",
+    "Keys/Good vibes": "Good Vibes"
+  }
+}

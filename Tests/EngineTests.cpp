@@ -1,0 +1,849 @@
+// SWELL KEYS - offline engine tests.
+// Usage: SwellKeysTests [library folder] [--quick]
+// Without a folder, the library tests use $SWELL_KEYS_LIBRARY, else they are skipped (synthetic tests still run).
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_audio_formats/juce_audio_formats.h>
+#include "PluginProcessor.h"
+#include "Engine/SampleMapping/NoteNames.h"
+#include "Engine/SampleEngine/InstrumentLoader.h"
+#include "Engine/SampleEngine/SampleAnalysis.h"
+#include "Utilities/AppPaths.h"
+
+#if JUCE_MAC
+ #include <CoreFoundation/CoreFoundation.h>
+#endif
+// Lets queued JUCE messages (async updates, change broadcasts) run, without a modal loop.
+static void pumpMessages (int ms)
+{
+   #if JUCE_MAC
+    CFRunLoopRunInMode (kCFRunLoopDefaultMode, ms / 1000.0, false);
+   #else
+    juce::Thread::sleep (ms);
+   #endif
+}
+
+
+using namespace swellkeys;
+
+static int passed = 0, failed = 0;
+static juce::StringArray failures;
+
+static void check (bool ok, const juce::String& what, const juce::String& detail = {})
+{
+    if (ok) ++passed; else { ++failed; failures.add (what + (detail.isNotEmpty() ? " -> " + detail : juce::String())); }
+    std::cout << (ok ? "  [ok]   " : "  [FAIL] ") << what << (detail.isNotEmpty() ? "  (" + detail + ")" : juce::String()) << std::endl;
+}
+
+static void section (const juce::String& s) { std::cout << "\n== " << s << std::endl; }
+
+//==============================================================================
+// Synthetic material
+static Instrument::Ptr makeSineInstrument (std::vector<int> roots, double seconds = 2.0, double sr = 48000.0,
+                                           std::vector<int> vels = {}, std::vector<int> rrs = {}, std::vector<bool> rel = {},
+                                           float level = 0.5f, bool withLoop = false)
+{
+    auto inst = Instrument::Ptr (new Instrument());
+    inst->id = "synthetic/sine";
+    std::vector<float> tunes;
+    std::vector<SampleAnalysis> an;
+    if (vels.empty()) vels.assign (roots.size(), -1);
+    if (rrs.empty()) rrs.assign (roots.size(), -1);
+    if (rel.empty()) rel.assign (roots.size(), false);
+    for (size_t i = 0; i < roots.size(); ++i)
+    {
+        SampleData d;
+        d.isInt16 = false;
+        d.numChannels = 2;
+        d.numFrames = (juce::int64) (seconds * sr);
+        d.sampleRate = sr;
+        d.f32.calloc ((size_t) d.stride() * 2);
+        const double hz = 440.0 * std::pow (2.0, (roots[i] - 69) / 12.0);
+        for (int c = 0; c < 2; ++c)
+        {
+            auto* p = d.f32.get() + (size_t) c * (size_t) d.stride() + SampleData::kPadBefore;
+            for (juce::int64 n = 0; n < d.numFrames; ++n) p[n] = level * (float) std::sin (juce::MathConstants<double>::twoPi * hz * (double) n / sr);
+        }
+        d.startFrame = 0;
+        d.endFrame = d.numFrames;
+        if (withLoop)
+        {
+            // Loop of a whole number of cycles in the middle of the sample: seamless.
+            const auto period = sr / hz;
+            const auto cycles = std::floor ((double) d.numFrames * 0.25 / period);
+            d.loopStart = (juce::int64) std::round (period * std::floor ((double) d.numFrames * 0.25 / period));
+            d.loopEnd = d.loopStart + (juce::int64) std::round (period * cycles);
+            d.hasLoop = d.loopEnd > d.loopStart + 16;
+        }
+        inst->samples.push_back (std::move (d));
+        tunes.push_back (0.0f);
+        SampleAnalysis a; a.done = false; an.push_back (a);
+    }
+    LoadOptions opt; opt.loudnessMatch = false;
+    finaliseInstrument (*inst, roots, vels, rrs, rel, tunes, an, opt);
+    return inst;
+}
+
+// Frequency of a steady signal from positive-going zero crossings (linear interpolation).
+static double measureHz (const float* x, int n, double sr)
+{
+    double first = -1, last = -1; int count = 0;
+    for (int i = 1; i < n; ++i)
+        if (x[i - 1] < 0.0f && x[i] >= 0.0f)
+        {
+            const double t = (double) (i - 1) + (double) (-x[i - 1]) / (double) (x[i] - x[i - 1]);
+            if (first < 0) first = t; else ++count;
+            last = t;
+        }
+    return count > 0 ? sr * count / (last - first) : 0.0;
+}
+
+static float peakOf (const std::vector<float>& v, size_t from = 0, size_t to = SIZE_MAX)
+{
+    float p = 0; to = juce::jmin (to, v.size());
+    for (size_t i = from; i < to; ++i) p = juce::jmax (p, std::abs (v[i]));
+    return p;
+}
+
+static float maxStep (const std::vector<float>& v, size_t from, size_t to)
+{
+    float m = 0; to = juce::jmin (to, v.size());
+    for (size_t i = juce::jmax<size_t> (1, from); i < to; ++i) m = juce::jmax (m, std::abs (v[i] - v[i - 1]));
+    return m;
+}
+
+struct Render { std::vector<float> l, r; };
+
+// Drives a VoiceManager directly: events are (sample, type, a, b). type 0 = note on, 1 = note off, 2 = pedal.
+struct Ev { int at; int type; int a; int b; };
+static Render renderVoices (VoiceManager& vm, const Instrument* inst, std::vector<Ev> evs, int total, double sr, float semis = 0.0f, int block = 256)
+{
+    Render out; out.l.assign ((size_t) total, 0.0f); out.r.assign ((size_t) total, 0.0f);
+    std::sort (evs.begin(), evs.end(), [] (auto& x, auto& y) { return x.at < y.at; });
+    size_t e = 0;
+    for (int pos = 0; pos < total;)
+    {
+        while (e < evs.size() && evs[e].at <= pos)
+        {
+            auto& ev = evs[e++];
+            if (ev.type == 0) vm.noteOn (inst, 0, ev.a, ev.b);
+            else if (ev.type == 1) vm.noteOff (ev.a);
+            else vm.setSustainPedal (ev.a != 0);
+        }
+        int n = juce::jmin (block, total - pos);
+        if (e < evs.size()) n = juce::jmin (n, evs[e].at - pos);
+        if (n <= 0) n = 1;
+        vm.render (out.l.data() + pos, out.r.data() + pos, n, semis, semis);
+        pos += n;
+    }
+    juce::ignoreUnused (sr);
+    return out;
+}
+
+//==============================================================================
+static void testNoteNames()
+{
+    section ("Note names and file-name parsing");
+    auto p = parseSampleName ("Classic Rhodes_C#2_91", OctaveConvention::c5is60);
+    check (p && p->midiNote == 25 && p->velocity == 91 && p->instrument == "Classic Rhodes", "Classic Rhodes_C#2_91 -> note 25, vel 91 (C5 = 60)");
+    p = parseSampleName ("Piano_Db3_v64_rr2", OctaveConvention::c4is60);
+    check (p && p->midiNote == 49 && p->velocity == 64 && p->roundRobin == 2, "Piano_Db3_v64_rr2 -> 49, v64, rr2 (C4 = 60)");
+    p = parseSampleName ("Rel_Piano_C3", OctaveConvention::c4is60);
+    check (p && p->isRelease && p->midiNote == 48, "Rel_Piano_C3 -> release trigger, 48");
+    p = parseSampleName ("Undistingurshed_B7_91", OctaveConvention::c5is60);
+    check (p && p->midiNote == 95, "B7 -> 95 (top of the Swell libraries)");
+    check (! parseSampleName ("Ambience loop", OctaveConvention::c5is60).has_value(), "name without a note is rejected");
+    check (midiNoteName (60) == "C4" && midiNoteName (60, OctaveConvention::c5is60) == "C5" && midiNoteName (21) == "A0", "note display names");
+}
+
+static void testKeyMapAndEnvelope()
+{
+    section ("Key map");
+    std::vector<Zone> zones (3);
+    zones[0].rootNote = 48; zones[1].rootNote = 52; zones[2].rootNote = 60;
+    KeyMap::assignRanges (zones, { -1, -1, -1 }, 24);
+    check (zones[0].loKey == 24 && zones[0].hiKey == 49, "lowest zone 24..49", juce::String (zones[0].loKey) + ".." + juce::String (zones[0].hiKey));
+    check (zones[1].loKey == 50 && zones[1].hiKey == 55, "middle zone 50..55 (tie at 50 goes to the upper root)", juce::String (zones[1].loKey) + ".." + juce::String (zones[1].hiKey));
+    check (zones[2].loKey == 56 && zones[2].hiKey == 84, "top zone 56..84 (24 semitones of stretch)", juce::String (zones[2].loKey) + ".." + juce::String (zones[2].hiKey));
+
+    std::vector<Zone> layered (3);
+    for (auto& z : layered) z.rootNote = 60;
+    KeyMap::assignRanges (layered, { 40, 90, 127 }, 12);
+    check (layered[0].loVel == 1 && layered[0].hiVel == 40 && layered[1].loVel == 41 && layered[1].hiVel == 90
+           && layered[2].loVel == 91 && layered[2].hiVel == 127, "velocity layers split at 40 / 90 / 127");
+    KeyMap km; km.build (layered);
+    int out[KeyMap::kMaxCandidates];
+    check (km.find (layered, 60, 30, false, out) == 1 && out[0] == 0 && km.find (layered, 60, 100, false, out) == 1 && out[0] == 2, "velocity selects its layer");
+    check (km.find (layered, 90, 100, false, out) == 0, "keys beyond the stretch limit are silent");
+
+    section ("Envelope");
+    const double sr = 48000;
+    Envelope env; env.setSampleRate (sr);
+    Envelope::Params p; p.attack = 0.1f; p.sustain = 1.0f; p.release = 0.5f; p.exponential = false;
+    env.noteOn (p);
+    int n = 0; while (env.getStage() == Envelope::Stage::attack && n < 100000) { env.next(); ++n; }
+    check (std::abs (n - 4800) <= 2, "linear attack reaches 1.0 in 100 ms", juce::String (n) + " samples");
+    env.noteOff (0.5f); n = 0; while (env.isActive() && n < 200000) { env.next(); ++n; }
+    check (std::abs (n - 24000) <= 3, "linear release reaches 0 in 500 ms", juce::String (n) + " samples");
+    p.exponential = true; env.noteOn (p);
+    n = 0; while (env.getStage() == Envelope::Stage::attack && n < 100000) { env.next(); ++n; }
+    check (std::abs (n - 4800) <= 3, "exponential attack reaches 1.0 in 100 ms", juce::String (n) + " samples");
+    env.noteOff (0.5f); n = 0; while (env.isActive() && n < 200000) { env.next(); ++n; }
+    check (std::abs (n - 24000) <= 3, "exponential release reaches -80 dB in 500 ms", juce::String (n) + " samples");
+    p.attack = 0; p.decay = 0.2f; p.sustain = 0.5f; env.noteOn (p);
+    for (int i = 0; i < 48000; ++i) env.next();
+    check (std::abs (env.getLevel() - 0.5f) < 1e-4f && env.getStage() == Envelope::Stage::sustain, "decay settles on the sustain level");
+    env.kill (0.005f); n = 0; while (env.isActive() && n < 10000) { env.next(); ++n; }
+    check (n <= 241, "kill fade lasts 5 ms", juce::String (n) + " samples");
+}
+
+static void testVoices()
+{
+    section ("Voices: pitch, interpolation, sample rates");
+    for (double host : { 44100.0, 48000.0, 96000.0, 192000.0 })
+    {
+        auto inst = makeSineInstrument ({ 60 }, 2.0, 48000.0);
+        VoiceManager vm; vm.prepare (host);
+        auto s = vm.getSettings(); s.env.release = 0.2f; s.velocitySensitivity = 0; vm.setSettings (s);
+        auto r = renderVoices (vm, inst.get(), { { 0, 0, 60, 127 } }, (int) (host * 0.5), host);
+        const auto hz = measureHz (r.l.data() + (int) (host * 0.1), (int) (host * 0.3), host);
+        check (std::abs (1200.0 * std::log2 (hz / 261.6256)) < 1.0, "root note at host " + juce::String (host / 1000.0, 1) + " kHz plays 261.63 Hz", juce::String (hz, 3) + " Hz");
+        vm.resetImmediately();
+        r = renderVoices (vm, inst.get(), { { 0, 0, 67, 127 } }, (int) (host * 0.5), host);
+        const auto hz2 = measureHz (r.l.data() + (int) (host * 0.1), (int) (host * 0.3), host);
+        check (std::abs (1200.0 * std::log2 (hz2 / 391.9954)) < 1.0, "+7 semitones from one sample at " + juce::String (host / 1000.0, 1) + " kHz", juce::String (hz2, 3) + " Hz");
+    }
+    {
+        auto inst = makeSineInstrument ({ 60 });
+        VoiceManager vm; vm.prepare (48000);
+        auto r = renderVoices (vm, inst.get(), { { 0, 0, 60, 127 } }, 24000, 48000, 0.5f);   // +50 cents (fine tune / bend path)
+        const auto hz = measureHz (r.l.data() + 4800, 14400, 48000);
+        check (std::abs (1200.0 * std::log2 (hz / 261.6256) - 50.0) < 1.0, "pitch offset +50 cents", juce::String (hz, 3) + " Hz");
+        auto s = vm.getSettings(); s.transpose = 12; vm.setSettings (s);
+        r = renderVoices (vm, inst.get(), { { 0, 0, 60, 127 } }, 24000, 48000);
+        const auto hz3 = measureHz (r.l.data() + 4800, 14400, 48000);
+        check (std::abs (hz3 / 523.2511 - 1.0) < 0.001, "transpose +12", juce::String (hz3, 3) + " Hz");
+    }
+    {
+        // Interpolation quality: 7 semitones up from a 1 kHz-ish sine; residual vs ideal sine.
+        auto inst = makeSineInstrument ({ 84 }, 1.0, 48000.0, {}, {}, {}, 0.5f);
+        VoiceManager vm; vm.prepare (44100);
+        auto s = vm.getSettings(); s.velocitySensitivity = 0; vm.setSettings (s);
+        auto r = renderVoices (vm, inst.get(), { { 0, 0, 91, 127 } }, 22050, 44100);
+        const double f = 440.0 * std::pow (2.0, (91 - 69) / 12.0);
+        // Fit phase by least squares on sin/cos at f, measure residual.
+        double sc = 0, cc = 0, ss = 0, xs = 0, xc = 0;
+        for (int i = 4410; i < 17640; ++i)
+        {
+            const double t = i / 44100.0, a = std::sin (juce::MathConstants<double>::twoPi * f * t), b = std::cos (juce::MathConstants<double>::twoPi * f * t);
+            ss += a * a; cc += b * b; sc += a * b; xs += r.l[(size_t) i] * a; xc += r.l[(size_t) i] * b;
+        }
+        const double det = ss * cc - sc * sc, A = (xs * cc - xc * sc) / det, B = (xc * ss - xs * sc) / det;
+        double err = 0, sig = 0;
+        for (int i = 4410; i < 17640; ++i)
+        {
+            const double t = i / 44100.0;
+            const double ideal = A * std::sin (juce::MathConstants<double>::twoPi * f * t) + B * std::cos (juce::MathConstants<double>::twoPi * f * t);
+            err += (r.l[(size_t) i] - ideal) * (r.l[(size_t) i] - ideal); sig += ideal * ideal;
+        }
+        const double snr = 10.0 * std::log10 (sig / juce::jmax (err, 1e-30));
+        check (snr > 60.0, "Hermite interpolation: 2.6 kHz sine transposed +7 st and resampled 48 -> 44.1 kHz, SNR > 60 dB", juce::String (snr, 1) + " dB");
+    }
+
+    section ("Voices: release, sustain pedal, repeated notes, polyphony, stealing");
+    {
+        auto inst = makeSineInstrument ({ 60 }, 4.0);
+        VoiceManager vm; vm.prepare (48000);
+        auto s = vm.getSettings(); s.env.release = 0.3f; s.velocitySensitivity = 0; vm.setSettings (s);
+        auto r = renderVoices (vm, inst.get(), { { 0, 0, 60, 127 }, { 24000, 1, 60, 0 } }, 48000, 48000);
+        check (peakOf (r.l, 24000 + 14400 + 100) < 0.5f * 1e-4f * 1.01f, "note-off: silent 300 ms later (-80 dB)");
+        const float steady = maxStep (r.l, 12000, 23990), atRelease = maxStep (r.l, 23990, 24100);
+        check (atRelease <= steady * 1.01f, "note-off without click (no step larger than the waveform itself)");
+        check (vm.activeVoiceCount() == 0, "voice freed after its release");
+
+        r = renderVoices (vm, inst.get(), { { 0, 2, 1, 0 }, { 0, 0, 60, 127 }, { 4800, 1, 60, 0 }, { 72000, 2, 0, 0 } }, 120000, 48000);
+        check (peakOf (r.l, 60000, 71000) > 0.4f, "sustain pedal holds a released note");
+        check (peakOf (r.l, 72000 + 14400 + 200) < 1e-4f, "pedal up releases it");
+
+        std::vector<Ev> rep;
+        for (int i = 0; i < 40; ++i) rep.push_back ({ i * 600, 0, 60, 100 });
+        renderVoices (vm, inst.get(), rep, 40 * 600 + 10, 48000);
+        // Each previous strike fades in 120 ms: at one strike every 12.5 ms about 10 overlap, never 40.
+        check (vm.activeVoiceCount() <= 12, "40 repeats of one key at 80 notes/s: earlier strikes fade (bounded overlap)", juce::String (vm.activeVoiceCount()) + " voices");
+        vm.allSoundOff(); renderVoices (vm, inst.get(), {}, 2000, 48000);
+        check (vm.activeVoiceCount() == 0, "all sound off clears every voice");
+    }
+    for (int poly : { 32, 64, 128, 256 })
+    {
+        std::vector<int> roots; for (int k = 24; k <= 95; ++k) roots.push_back (k);
+        auto inst = makeSineInstrument (roots, 3.0, 48000.0, {}, {}, {}, 0.01f);
+        VoiceManager vm; vm.prepare (48000);
+        auto s = vm.getSettings(); s.polyphony = poly; s.env.release = 2.0f; vm.setSettings (s);
+        std::vector<Ev> evs;
+        for (int i = 0; i < 300; ++i) { evs.push_back ({ i * 16, 0, 24 + (i * 7) % 72, 90 }); }
+        auto r = renderVoices (vm, inst.get(), evs, 300 * 16 + 4800, 48000);
+        int counted = vm.activeVoiceCount();
+        bool finite = true; for (auto v : r.l) finite &= std::isfinite (v);
+        check (counted <= poly + VoiceManager::kSpareVoices && finite, "polyphony " + juce::String (poly) + ": 300 overlapping notes stay within the limit", juce::String (counted) + " voices incl. fading");
+    }
+    {
+        // Stealing must not click: polyphony 4, steady chord, then a 5th note.
+        auto inst = makeSineInstrument ({ 48, 55, 60, 64, 67 }, 3.0);
+        VoiceManager vm; vm.prepare (48000);
+        auto s = vm.getSettings(); s.polyphony = 4; s.velocitySensitivity = 0; vm.setSettings (s);
+        auto r = renderVoices (vm, inst.get(), { { 0, 0, 48, 100 }, { 0, 0, 55, 100 }, { 0, 0, 60, 100 }, { 0, 0, 64, 100 }, { 24000, 0, 67, 100 } }, 36000, 48000);
+        const float steady = maxStep (r.l, 12000, 23990), around = maxStep (r.l, 23990, 24400);
+        check (around < steady * 1.6f, "voice stealing fades the stolen voice (no click)", "max step " + juce::String (around, 4) + " vs steady " + juce::String (steady, 4));
+    }
+    {
+        // Round robin rotates, release triggers fire on note-off.
+        auto inst = makeSineInstrument ({ 60, 60, 60, 60 }, 1.0, 48000.0, { -1, -1, -1, -1 }, { 1, 2, 3, -1 }, { false, false, false, true });
+        VoiceManager vm; vm.prepare (48000);
+        renderVoices (vm, inst.get(), { { 0, 0, 60, 100 } }, 10, 48000);
+        check (vm.activeVoiceCount() == 1, "round-robin group plays one sample per strike");
+        vm.resetImmediately();
+        auto r = renderVoices (vm, inst.get(), { { 0, 0, 60, 100 }, { 4800, 1, 60, 0 } }, 4810, 48000);
+        check (vm.activeVoiceCount() >= 2, "release trigger starts on note-off", juce::String (vm.activeVoiceCount()) + " voices");
+    }
+    {
+        // A looped sample sustains past its end; a one-shot ends.
+        auto inst = makeSineInstrument ({ 60 }, 0.5, 48000.0, {}, {}, {}, 0.5f, true);
+        VoiceManager vm; vm.prepare (48000);
+        auto r = renderVoices (vm, inst.get(), { { 0, 0, 60, 127 } }, 96000, 48000);
+        check (peakOf (r.l, 80000) > 0.1f && maxStep (r.l, 40000, 96000) < 0.05f, "forward loop: sustains 2 s from a 0.5 s sample, seamless");
+        auto one = makeSineInstrument ({ 60 }, 0.5);
+        vm.resetImmediately();
+        r = renderVoices (vm, one.get(), { { 0, 0, 60, 127 } }, 48000, 48000);
+        check (peakOf (r.l, 24100) == 0.0f && vm.activeVoiceCount() == 0 && maxStep (r.l, 23500, 24100) < 0.05f, "one-shot ends with a short fade at the end of the file");
+    }
+}
+
+//==============================================================================
+// Regression tests for the defects found by the code review (each one failed or crashed before its fix).
+static void putLE32 (juce::MemoryOutputStream& o, juce::uint32 v) { o.writeInt ((int) v); }
+static void putChunk (juce::MemoryOutputStream& o, const char* id, juce::uint32 declaredSize, const void* data, size_t bytes)
+{
+    o.write (id, 4); putLE32 (o, declaredSize); if (bytes > 0) o.write (data, bytes);
+    if (bytes & 1) o.writeByte (0);
+}
+static juce::MemoryBlock fmtChunkData()
+{
+    juce::MemoryOutputStream f;
+    f.writeShort (1); f.writeShort (2); f.writeInt (48000); f.writeInt (48000 * 4); f.writeShort (4); f.writeShort (16);
+    return f.getMemoryBlock();
+}
+static juce::MemoryBlock smplChunkData (int unity)
+{
+    juce::MemoryOutputStream s;
+    for (int i = 0; i < 9; ++i) s.writeInt (i == 3 ? unity : 0);   // manufacturer, product, period, unity, fraction, smpte x2, loops, sampler data
+    return s.getMemoryBlock();
+}
+
+static void testRegressions()
+{
+    section ("Regressions from the code review");
+    {
+        // Killing a slot on every block must not restart the fade: the voices reach zero and free their slot.
+        auto inst = makeSineInstrument ({ 60 }, 0.5, 48000.0, {}, {}, {}, 0.5f, true);   // looped: never ends by itself
+        VoiceManager vm; vm.prepare (48000);
+        renderVoices (vm, inst.get(), { { 0, 0, 60, 127 }, { 0, 0, 64, 127 } }, 4800, 48000);
+        std::vector<float> l (256), r (256);
+        for (int b = 0; b < 40; ++b) { vm.killSlot (0); vm.render (l.data(), r.data(), 256, 0, 0); }
+        check (vm.countForSlot (0) == 0 && ! vm.isSlotInUse (0), "killSlot called on every block still frees the slot", juce::String (vm.countForSlot (0)) + " voices left");
+    }
+    {
+        // Tiny loop + extreme pitch: the increment is larger than the loop. Position must stay inside the loop.
+        auto inst = makeSineInstrument ({ 60 }, 0.5, 48000.0, {}, {}, {}, 0.5f, true);
+        auto& d = inst->samples[0];
+        d.loopEnd = d.loopStart + 20;
+        VoiceManager vm; vm.prepare (48000);
+        auto rnd = renderVoices (vm, inst.get(), { { 0, 0, 60, 127 } }, 96000, 48000, 60.0f);   // +60 st = 32x speed
+        bool finite = true; for (auto v : rnd.l) finite &= std::isfinite (v);
+        check (finite && peakOf (rnd.l) < 1.0f && vm.activeVoiceCount() == 1, "loop shorter than one step: stays in the loop, finite, still sounding");
+    }
+    {
+        // Release zones of unknown velocity next to velocity-layered note zones answer every velocity.
+        std::vector<Zone> zones (3);
+        zones[0].rootNote = 60; zones[1].rootNote = 60; zones[2].rootNote = 60; zones[2].isRelease = true;
+        KeyMap::assignRanges (zones, { 40, 100, -1 }, 24);
+        check (zones[2].loVel == 1 && zones[2].hiVel == 127, "release zone without velocity covers 1..127",
+               juce::String (zones[2].loVel) + ".." + juce::String (zones[2].hiVel));
+        std::vector<Zone> z2 (3);
+        z2[0].rootNote = 60; z2[1].rootNote = 60; z2[2].rootNote = 60; z2[2].isRelease = true;
+        KeyMap::assignRanges (z2, { 40, 100, 64 }, 24);
+        check (z2[2].loVel == 1 && z2[2].hiVel == 127 && z2[0].hiVel == 40 && z2[1].loVel == 41,
+               "release layers are independent of note layers", juce::String (z2[2].loVel) + ".." + juce::String (z2[2].hiVel));
+    }
+    {
+        // Release trigger with the sustain pedal down: fires when the pedal comes up, not never.
+        auto inst = makeSineInstrument ({ 60, 60 }, 1.0, 48000.0, {}, {}, { false, true });
+        VoiceManager vm; vm.prepare (48000);
+        renderVoices (vm, inst.get(), { { 0, 2, 1, 0 }, { 10, 0, 60, 100 }, { 2400, 1, 60, 0 } }, 4800, 48000);
+        const int duringPedal = vm.activeVoiceCount();
+        renderVoices (vm, inst.get(), { { 0, 2, 0, 0 } }, 10, 48000);
+        check (duringPedal == 1 && vm.activeVoiceCount() == 2, "release trigger deferred to pedal-up",
+               juce::String (duringPedal) + " voice(s) with pedal, " + juce::String (vm.activeVoiceCount()) + " after");
+    }
+    {
+        // Lowering the polyphony below the number of sounding voices: the limit is enforced at the next note.
+        auto inst = makeSineInstrument ({ 48, 60, 72 }, 2.0);
+        VoiceManager vm; vm.prepare (48000);
+        std::vector<Ev> ev;
+        for (int i = 0; i < 40; ++i) ev.push_back ({ i, 0, 40 + i, 100 });
+        renderVoices (vm, inst.get(), ev, 100, 48000);
+        auto st = vm.getSettings(); st.polyphony = 8; vm.setSettings (st);
+        renderVoices (vm, inst.get(), { { 0, 0, 90, 100 } }, 2400, 48000);   // 50 ms: stolen voices finish fading
+        check (vm.activeVoiceCount() <= 8, "polyphony lowered from 40 sounding voices to 8", juce::String (vm.activeVoiceCount()) + " voices");
+    }
+    {
+        // Negative octaves in file names.
+        auto p = parseSampleName ("Pad-A-1", OctaveConvention::c3is60);
+        check (p && p->midiNote == 21 && p->instrument == "Pad", "Pad-A-1 -> 21 with C3 = 60", p ? juce::String (p->midiNote) + " '" + p->instrument + "'" : juce::String ("no parse"));
+        p = parseSampleName ("Bass_C#-1_64", OctaveConvention::c3is60);
+        check (p && p->midiNote == 13 && p->velocity == 64, "Bass_C#-1_64 -> 13, vel 64", p ? juce::String (p->midiNote) : juce::String ("no parse"));
+        p = parseSampleName ("Keys_C3-64", OctaveConvention::c5is60);
+        check (p && p->midiNote == 36 && p->velocity == 64, "Keys_C3-64 keeps the dash as a separator (velocity 64)", p ? juce::String (p->midiNote) : juce::String ("no parse"));
+    }
+    {
+        // Corrupted / hand-edited index: no crash, bad entries skipped.
+        auto f = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("swellkeys-bad-index.json");
+        f.replaceWithText (R"({"formatVersion":)" + juce::String (LibraryIndex::formatVersion)
+                           + R"(,"root":"/x","manualRoots":{"a.wav":61},"samples":[5,"text",{"path":""},{"path":"a.wav","size":1,"info":{"keys":7,"vels":[1],"loop":[3]},"analysis":[1]},{"path":"b.wav","info":4}]})");
+        LibraryIndex idx;
+        const bool ok = idx.load (f);
+        const auto* a = idx.findSample ("a.wav");
+        check (ok && a != nullptr && idx.findSample ("b.wav") != nullptr && ! a->info.hasLoop && a->manualRoot == 61, "malformed index entries are ignored safely");
+        f.deleteFile();
+    }
+    {
+        // WAV with a smpl chunk declaring 2 GB, truncated: no huge allocation, no read of uninitialised memory.
+        auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("swellkeys-wav-tests");
+        dir.createDirectory();
+        const auto fmt = fmtChunkData();
+        juce::int16 frames[8] {};
+        {
+            juce::MemoryOutputStream body;
+            body.write ("WAVE", 4);
+            putChunk (body, "fmt ", (juce::uint32) fmt.getSize(), fmt.getData(), fmt.getSize());
+            putChunk (body, "data", sizeof (frames), frames, sizeof (frames));
+            const auto smpl = smplChunkData (72);
+            putChunk (body, "smpl", 0x7FFFFFF0u, smpl.getData(), 20);   // declared huge, only 20 bytes present
+            juce::MemoryOutputStream file; file.write ("RIFF", 4); putLE32 (file, (juce::uint32) body.getDataSize()); file << body.getMemoryBlock();
+            dir.getChildFile ("huge_smpl.wav").replaceWithData (file.getData(), file.getDataSize());
+        }
+        auto info = readSampleFileInfo (dir.getChildFile ("huge_smpl.wav"));
+        check (info.ok && info.numFrames == 4 && info.unityNote == -1, "truncated smpl chunk with an absurd size is skipped",
+               "ok " + juce::String ((int) info.ok) + ", frames " + juce::String (info.numFrames) + ", unity " + juce::String (info.unityNote));
+        {
+            // RF64: data size from ds64, chunks after data still read.
+            juce::MemoryOutputStream body;
+            body.write ("WAVE", 4);
+            juce::MemoryOutputStream ds; ds.writeInt64 (0); ds.writeInt64 ((juce::int64) sizeof (frames)); ds.writeInt64 (4); ds.writeInt (0);
+            putChunk (body, "ds64", (juce::uint32) ds.getDataSize(), ds.getData(), ds.getDataSize());
+            putChunk (body, "fmt ", (juce::uint32) fmt.getSize(), fmt.getData(), fmt.getSize());
+            putChunk (body, "data", 0xFFFFFFFFu, frames, sizeof (frames));
+            const auto smpl = smplChunkData (72);
+            putChunk (body, "smpl", (juce::uint32) smpl.getSize(), smpl.getData(), smpl.getSize());
+            juce::MemoryOutputStream file; file.write ("RF64", 4); putLE32 (file, 0xFFFFFFFFu); file << body.getMemoryBlock();
+            dir.getChildFile ("rf64.wav").replaceWithData (file.getData(), file.getDataSize());
+        }
+        info = readSampleFileInfo (dir.getChildFile ("rf64.wav"));
+        check (info.ok && info.numFrames == 4 && info.unityNote == 72, "RF64: size from ds64, smpl after data is read",
+               "frames " + juce::String (info.numFrames) + ", unity " + juce::String (info.unityNote));
+        {
+            // AIFF with a MARK chunk declaring 2 GB: refused without allocating.
+            juce::MemoryOutputStream body;
+            body.write ("AIFF", 4);
+            juce::uint8 comm[18] { 0, 2, 0, 0, 0, 4, 0, 16, 0x40, 0x0E, 0xBB, 0x80, 0, 0, 0, 0, 0, 0 };   // 2 ch, 4 frames, 16 bit, 48 kHz
+            body.write ("COMM", 4); body.writeIntBigEndian (18); body.write (comm, 18);
+            body.write ("MARK", 4); body.writeIntBigEndian (0x7FFFFFF0); body.writeShortBigEndian (1);
+            juce::MemoryOutputStream file; file.write ("FORM", 4); file.writeIntBigEndian ((int) body.getDataSize()); file << body.getMemoryBlock();
+            dir.getChildFile ("huge_mark.aif").replaceWithData (file.getData(), file.getDataSize());
+        }
+        info = readSampleFileInfo (dir.getChildFile ("huge_mark.aif"));
+        check (info.ok && info.numFrames == 4 && ! info.hasLoop, "AIFF MARK chunk with an absurd size is refused", "rate " + juce::String (info.sampleRate));
+        dir.deleteRecursively();
+    }
+    {
+        // Instruments queued for retirement are released when the client goes away.
+        Instrument::Ptr inst (new Instrument());
+        inst->incReferenceCount();   // the reference an audio slot would hand back
+        {
+            auto c = std::make_shared<LibraryService::Client>();
+            check (c->retire (inst.get()), "retire queue accepts an instrument");
+        }
+        check (inst->getReferenceCount() == 1, "client destruction releases its queued instruments", "refs " + juce::String (inst->getReferenceCount()));
+    }
+    {
+        // Master volume at its minimum before prepareToPlay, then raised: no NaN from the multiplicative smoother.
+        SwellKeysProcessor p;
+        p.apvts.getParameter (params::id::masterVolume)->setValueNotifyingHost (0.0f);
+        p.setPlayConfigDetails (0, 2, 48000, 256);
+        p.prepareToPlay (48000, 256);
+        p.apvts.getParameter (params::id::masterVolume)->setValueNotifyingHost (0.8f);
+        juce::AudioBuffer<float> b (2, 256); juce::MidiBuffer m;
+        bool finite = true;
+        for (int i = 0; i < 20; ++i) { p.processBlock (b, m); for (int c = 0; c < 2; ++c) for (int n = 0; n < 256; ++n) finite &= std::isfinite (b.getSample (c, n)); }
+        check (finite, "master volume from -inf dB: output stays finite");
+    }
+}
+
+//==============================================================================
+static bool waitFor (std::function<bool()> cond, int ms)
+{
+    const auto end = juce::Time::getMillisecondCounter() + (juce::uint32) ms;
+    while (! cond())
+    {
+        if (juce::Time::getMillisecondCounter() > end) return false;
+        pumpMessages (10);
+    }
+    return true;
+}
+
+static bool loadInto (SwellKeysProcessor& p, const juce::String& id, double sr, int block)
+{
+    p.selectInstrument (id);
+    const bool ok = waitFor ([&] { return ! p.isLoading() && (p.getLoadedInstrumentId() == id || p.getLoadError().isNotEmpty()); }, 60000);
+    juce::AudioBuffer<float> b (2, block); juce::MidiBuffer m;
+    p.processBlock (b, m);   // moves the instrument to the audio side
+    juce::ignoreUnused (sr);
+    return ok && p.getLoadedInstrumentId() == id;
+}
+
+static std::vector<float> renderProcessor (SwellKeysProcessor& p, std::vector<std::pair<int, juce::MidiMessage>> events, int total, int block, std::vector<float>* right = nullptr)
+{
+    std::vector<float> out ((size_t) total);
+    if (right) right->assign ((size_t) total, 0.0f);
+    juce::AudioBuffer<float> buf (2, block);
+    for (int pos = 0; pos < total; pos += block)
+    {
+        const int n = juce::jmin (block, total - pos);
+        buf.setSize (2, n, false, false, true);
+        juce::MidiBuffer midi;
+        for (auto& [t, m] : events) if (t >= pos && t < pos + n) midi.addEvent (m, t - pos);
+        p.processBlock (buf, midi);
+        std::copy (buf.getReadPointer (0), buf.getReadPointer (0) + n, out.begin() + pos);
+        if (right) std::copy (buf.getReadPointer (1), buf.getReadPointer (1) + n, right->begin() + pos);
+    }
+    return out;
+}
+
+static void testLibrary (const juce::File& root, bool quick)
+{
+    section ("Library scan (" + root.getFullPathName() + ")");
+    DisplayNames names; names.loadBuiltIn(); names.loadOverrides (root);
+    auto t0 = juce::Time::getMillisecondCounterHiRes();
+    auto model = LibraryScanner::scan (root, names);
+    auto t1 = juce::Time::getMillisecondCounterHiRes();
+    check (! model.instruments.empty(), "instruments detected without any hard-coded list",
+           juce::String ((int) model.instruments.size()) + " instruments, " + juce::String ((int) model.categories.size()) + " categories, "
+           + juce::String (model.totalSamples) + " samples, " + juce::File::descriptionOfSizeInBytes (model.totalBytes) + ", " + juce::String (t1 - t0, 0) + " ms");
+    bool percussive = false;
+    for (auto& c : model.categories) percussive |= c.folder == "Percusive" && c.display == "Percussive";
+    if (root.getChildFile ("Percusive").isDirectory()) check (percussive, "folder 'Percusive' displayed as 'Percussive' (folder untouched)");
+    int conflicts = 0, unmapped = 0;
+    for (auto& i : model.instruments) for (auto& s : i.samples) { conflicts += s.nameChunkConflict; unmapped += s.rootNote < 0; }
+    check (unmapped == 0, "every sample has a root note", juce::String (unmapped) + " unmapped");
+    check (conflicts == 0, "file names agree with the embedded smpl root notes", juce::String (conflicts) + " conflicts");
+    check (model.problems.isEmpty(), "no unreadable file", model.problems.joinIntoString ("; ").substring (0, 300));
+
+    LibraryIndex idx; idx.setFrom (model);
+    auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("swellkeys-index-test.json");
+    check (idx.save (tmp), "index saved");
+    LibraryIndex back; check (back.load (tmp) && back.findSample (model.instruments[0].samples[0].relativePath) != nullptr, "index reloaded (format v" + juce::String (LibraryIndex::formatVersion) + ")");
+    auto t2 = juce::Time::getMillisecondCounterHiRes();
+    auto again = LibraryScanner::scan (root, names, &back);
+    auto t3 = juce::Time::getMillisecondCounterHiRes();
+    check (again.totalSamples == model.totalSamples, "rescan with the cache gives the same library", juce::String (t3 - t2, 0) + " ms vs " + juce::String (t1 - t0, 0) + " ms cold");
+    tmp.deleteFile();
+
+    section ("Rescan picks up a new instrument, missing files, relocated library");
+    auto lib = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("swellkeys-test-library");
+    lib.deleteRecursively();
+    const auto& first = model.instruments.front();
+    auto dest = lib.getChildFile ("Test Category").getChildFile ("Mini");
+    dest.createDirectory();
+    for (int i = 0; i < 3 && i < (int) first.samples.size(); ++i)
+        root.getChildFile (first.samples[(size_t) i * 12].relativePath).copyFileTo (dest.getChildFile ("Mini_" + midiNoteName (first.samples[(size_t) i * 12].rootNote, OctaveConvention::c5is60) + "_91.wav"));
+    auto small = LibraryScanner::scan (lib, names);
+    check (small.instruments.size() == 1 && small.instruments[0].samples.size() == 3 && small.categories[0].display == "Test Category", "new folder detected on rescan");
+    dest.getChildFile ("._Mini_C2_91.wav").replaceWithText ("AppleDouble");
+    dest.getSiblingFile ("Extra").createDirectory();
+    first.samples.front().relativePath.isNotEmpty();
+    root.getChildFile (first.samples[30].relativePath).copyFileTo (dest.getSiblingFile ("Extra").getChildFile ("Extra_F#4_91.wav"));
+    small = LibraryScanner::scan (lib, names);
+    check (small.instruments.size() == 2 && small.totalSamples == 4, "second instrument added without recompiling; ._ files ignored");
+
+    auto entry = small.instruments[0];
+    for (auto& i : small.instruments) if (i.folderName == "Mini") entry = i;
+    lib.getChildFile (entry.samples[1].relativePath).deleteFile();
+    auto res = loadInstrument (entry, lib, {}, {}, nullptr);
+    check (res.instrument != nullptr && res.instrument->missingFiles.size() == 1 && res.instrument->samples.size() == 2, "missing file: instrument still loads, file listed as missing");
+    auto moved = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("swellkeys-test-library-moved");
+    moved.deleteRecursively();
+    lib.moveFileTo (moved);
+    auto relocated = LibraryScanner::scan (moved, names);
+    check (relocated.find (entry.id) != nullptr, "relocated library: same instrument ids (relative paths)");
+    moved.deleteRecursively();
+
+    section ("Every instrument: load, level, onset");
+    LoadOptions opt;
+    juce::String table;
+    std::vector<float> rmsAfter;
+    int loaded = 0;
+    size_t maxMem = 0;
+    double maxLoadMs = 0;
+    const int step = quick ? 6 : 1;
+    for (size_t i = 0; i < model.instruments.size(); i += (size_t) step)
+    {
+        const auto& e = model.instruments[i];
+        auto l0 = juce::Time::getMillisecondCounterHiRes();
+        auto r = loadInstrument (e, root, opt, {}, nullptr);
+        auto l1 = juce::Time::getMillisecondCounterHiRes();
+        if (r.instrument == nullptr) { check (false, "load " + e.id, r.error); continue; }
+        ++loaded;
+        maxMem = juce::jmax (maxMem, r.instrument->memoryBytes());
+        maxLoadMs = juce::jmax (maxLoadMs, l1 - l0);
+        float onsetMax = 0; std::vector<float> rms;
+        for (auto& [path, a] : r.analyses)
+        {
+            onsetMax = juce::jmax (onsetMax, (float) a.onsetFrame / 48.0f);
+            rms.push_back (a.attackRmsDb);
+        }
+        std::sort (rms.begin(), rms.end());
+        rmsAfter.push_back (rms[rms.size() / 2] + r.instrument->levelGainDb);
+        table << "    " << e.id.paddedRight (' ', 28) << " gain " << juce::String (r.instrument->levelGainDb, 1).paddedLeft (' ', 6) << " dB   load "
+              << juce::String (l1 - l0, 0).paddedLeft (' ', 5) << " ms   " << juce::File::descriptionOfSizeInBytes ((juce::int64) r.instrument->memoryBytes())
+              << "   max onset skipped " << juce::String (onsetMax, 1) << " ms\n";
+    }
+    std::cout << table;
+    check (loaded == (int) ((model.instruments.size() + (size_t) step - 1) / (size_t) step), "all instruments load", juce::String (loaded) + " loaded, max " + juce::File::descriptionOfSizeInBytes ((juce::int64) maxMem) + ", slowest " + juce::String (maxLoadMs, 0) + " ms");
+    if (! rmsAfter.empty())
+    {
+        auto mm = std::minmax_element (rmsAfter.begin(), rmsAfter.end());
+        check (*mm.second - *mm.first < 12.0f, "loudness matching keeps instruments within 12 dB of each other", juce::String (*mm.first, 1) + " .. " + juce::String (*mm.second, 1) + " dB RMS");
+    }
+}
+
+static void testProcessor (const juce::File& root, bool quick)
+{
+    section ("Plugin processor with the real library");
+    SwellKeysProcessor p;
+    p.setPlayConfigDetails (0, 2, 48000, 512);
+    p.prepareToPlay (48000, 512);
+    check (waitFor ([&] { return p.getLibrary().hasScanned(); }, 30000), "library scanned in the background");
+    auto m = p.getLibrary().model();
+    check (! m->instruments.empty() && waitFor ([&] { return p.getSelectedInstrumentId().isNotEmpty(); }, 2000), "first instrument selected by default", p.getSelectedInstrumentId());
+    juce::String pianoId = m->instruments.front().id;
+    for (auto& i : m->instruments) if (i.id.endsWith ("Cinematic")) pianoId = i.id;
+    check (loadInto (p, pianoId, 48000, 512), "load " + pianoId, p.getLoadError());
+
+    for (double sr : { 44100.0, 48000.0, 88200.0, 96000.0, 192000.0 })
+        for (int block : { 32, 64, 128, 256, 512, 1024 })
+        {
+            if (quick && block != 64 && block != 512) continue;
+            p.releaseResources();
+            p.setPlayConfigDetails (0, 2, sr, block);
+            p.prepareToPlay (sr, block);
+            const int total = (int) (sr * 0.6);
+            std::vector<std::pair<int, juce::MidiMessage>> ev;
+            for (int k : { 48, 55, 60, 64, 67 }) ev.push_back ({ 7, juce::MidiMessage::noteOn (1, k, (juce::uint8) 110) });
+            ev.push_back ({ (int) (sr * 0.3), juce::MidiMessage::allNotesOff (1) });
+            auto out = renderProcessor (p, ev, total, block);
+            const float pk = peakOf (out);
+            bool finite = true; for (auto v : out) finite &= std::isfinite (v);
+            check (finite && pk > 0.01f && pk < 1.0f, "chord at " + juce::String (sr / 1000.0, 1) + " kHz, " + juce::String (block) + "-sample blocks",
+                   "peak " + juce::String (juce::Decibels::gainToDecibels (pk), 1) + " dBFS");
+        }
+
+    p.releaseResources(); p.setPlayConfigDetails (0, 2, 48000, 256); p.prepareToPlay (48000, 256);
+    {
+        // Latency of the attack: first audible output right after the note-on (leading silence skipped).
+        auto out = renderProcessor (p, { { 1000, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 120) } }, 24000, 256);
+        const float pk = peakOf (out);
+        size_t first = 0; while (first < out.size() && std::abs (out[first]) < pk * 0.0316f) ++first;   // -30 dB of the peak
+        const double ms = ((double) first - 1000.0) / 48.0;
+        check (ms >= 0.0 && ms < 4.0, "attack starts within 4 ms of the note-on (leading silence skipped)", juce::String (ms, 2) + " ms to -30 dB of peak");
+        renderProcessor (p, { { 0, juce::MidiMessage::allSoundOff (1) } }, 4800, 256);
+    }
+    {
+        // Ten-note fortissimo cluster: headroom.
+        std::vector<std::pair<int, juce::MidiMessage>> ev;
+        for (int k : { 36, 43, 48, 52, 55, 60, 64, 67, 72, 76 }) ev.push_back ({ 0, juce::MidiMessage::noteOn (1, k, (juce::uint8) 127) });
+        auto out = renderProcessor (p, ev, 48000, 256);
+        check (peakOf (out) < 1.0f, "10-note chord at velocity 127 stays below 0 dBFS", juce::String (juce::Decibels::gainToDecibels (peakOf (out)), 1) + " dBFS");
+        renderProcessor (p, { { 0, juce::MidiMessage::allSoundOff (1) } }, 4800, 256);
+    }
+    {
+        // Instrument switch while notes ring: old notes keep sounding, no click, the old instrument is released later.
+        juce::String other = m->instruments.back().id;
+        std::vector<float> outA = renderProcessor (p, { { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100) } }, 9600, 256);
+        auto before = p.getLoadedInstrument();
+        p.selectInstrument (other);
+        waitFor ([&] { return ! p.isLoading() && p.getLoadedInstrumentId() == other; }, 60000);
+        auto outB = renderProcessor (p, { { 0, juce::MidiMessage::noteOn (1, 64, (juce::uint8) 100) } }, 9600, 256);
+        check (peakOf (outB, 0, 200) > 0.0005f && maxStep (outB, 0, 400) < 0.2f, "switching instrument keeps ringing notes, no click");
+        renderProcessor (p, { { 0, juce::MidiMessage::noteOff (1, 60) }, { 0, juce::MidiMessage::noteOff (1, 64) } }, 48000 * 2, 256);
+        waitFor ([&] { return before->getReferenceCount() <= 2; }, 3000);
+        check (before->getReferenceCount() <= 2, "previous instrument released by the audio side once silent", "refs " + juce::String (before->getReferenceCount()));
+        before = nullptr;
+    }
+    {
+        // Rapid preset changes while playing.
+        bool finite = true;
+        for (int i = 0; i < (quick ? 6 : 20); ++i)
+        {
+            p.selectInstrument (m->instruments[(size_t) (i * 7) % m->instruments.size()].id);
+            auto out = renderProcessor (p, { { 0, juce::MidiMessage::noteOn (1, 48 + i % 24, (juce::uint8) 90) } }, 2048, 256);
+            for (auto v : out) finite &= std::isfinite (v);
+            pumpMessages (5);
+        }
+        waitFor ([&] { return ! p.isLoading(); }, 60000);
+        renderProcessor (p, { { 0, juce::MidiMessage::allSoundOff (1) } }, 48000, 256);
+        check (finite, "rapid instrument changes while playing: no crash, finite audio");
+    }
+    {
+        // Sustain pedal and pitch bend through MIDI.
+        loadInto (p, pianoId, 48000, 256);
+        auto out = renderProcessor (p, { { 0, juce::MidiMessage::controllerEvent (1, 64, 127) }, { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100) },
+                                         { 2400, juce::MidiMessage::noteOff (1, 60) } }, 48000, 256);
+        check (p.isSustainDown() && p.getActiveVoices() >= 1, "CC64 sustains after note-off");
+        renderProcessor (p, { { 0, juce::MidiMessage::controllerEvent (1, 64, 0) } }, 48000 * 2, 256);
+        check (p.getActiveVoices() == 0, "CC64 release ends the note");
+        renderProcessor (p, { { 0, juce::MidiMessage::pitchWheel (1, 16383) } }, 512, 256);
+        check (std::abs (p.getPitchBendSemis() - 2.0f) < 0.01f, "pitch wheel up = +2 semitones (default range)");
+        renderProcessor (p, { { 0, juce::MidiMessage::pitchWheel (1, 8192) } }, 512, 256);
+    }
+    {
+        // Parameter automation in the middle of notes.
+        bool finite = true;
+        auto* rel = p.apvts.getParameter (params::id::release);
+        auto* vol = p.apvts.getParameter (params::id::masterVolume);
+        for (int i = 0; i < 40; ++i)
+        {
+            rel->setValueNotifyingHost ((float) (i % 10) / 10.0f);
+            vol->setValueNotifyingHost ((float) (i % 7) / 7.0f);
+            auto out = renderProcessor (p, { { 3, juce::MidiMessage::noteOn (1, 50 + i % 20, (juce::uint8) 100) }, { 100, juce::MidiMessage::noteOff (1, 50 + (i + 5) % 20) } }, 512, 128);
+            for (auto v : out) finite &= std::isfinite (v);
+        }
+        vol->setValueNotifyingHost (vol->getDefaultValue()); rel->setValueNotifyingHost (rel->getDefaultValue());
+        check (finite, "fast automation of release and volume during playback");
+    }
+
+    section ("State save / restore");
+    {
+        p.apvts.getParameter (params::id::attack)->setValueNotifyingHost (0.3f);
+        p.apvts.getParameter (params::id::transpose)->setValueNotifyingHost (0.75f);
+        p.apvts.getParameter (params::id::polyphony)->setValueNotifyingHost (0.0f);
+        juce::MemoryBlock state;
+        p.getStateInformation (state);
+        SwellKeysProcessor q;
+        q.setStateInformation (state.getData(), (int) state.getSize());
+        check (q.getSelectedInstrumentId() == p.getSelectedInstrumentId(), "instrument restored", q.getSelectedInstrumentId());
+        bool same = true;
+        for (auto* prm : p.getParameters())
+            if (auto* wp = dynamic_cast<juce::AudioProcessorParameterWithID*> (prm))
+                same &= std::abs (wp->getValue() - q.apvts.getParameter (wp->paramID)->getValue()) < 1e-6f;
+        check (same, "every parameter restored");
+        check (state.getSize() < 8192, "state does not embed audio", juce::String ((int) state.getSize()) + " bytes");
+        check (waitFor ([&] { return ! q.isLoading() && q.getLoadedInstrumentId() == p.getSelectedInstrumentId(); }, 60000), "restored instrument loads");
+        juce::MemoryBlock missing;
+        {
+            auto st = p.apvts.copyState(); st.setProperty ("instrumentId", "Nowhere/Gone", nullptr);
+            auto xml = st.createXml(); juce::AudioProcessor::copyXmlToBinary (*xml, missing);
+        }
+        SwellKeysProcessor r2;
+        r2.setStateInformation (missing.getData(), (int) missing.getSize());
+        waitFor ([&] { return ! r2.isLoading(); }, 10000);
+        r2.prepareToPlay (48000, 256);
+        auto out = renderProcessor (r2, { { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100) } }, 4800, 256);
+        check (r2.getSelectedInstrumentId() == "Nowhere/Gone" && r2.getLoadError().isNotEmpty() && peakOf (out) == 0.0f,
+               "unknown instrument in a project: id kept, error shown, silence, no crash", r2.getLoadError());
+    }
+    {
+        // Switching from a playing instrument to a missing one: new notes are silent (not the old instrument).
+        loadInto (p, pianoId, 48000, 256);
+        renderProcessor (p, { { 0, juce::MidiMessage::allSoundOff (1) } }, 4800, 256);
+        p.selectInstrument ("Nowhere/Gone");
+        waitFor ([&] { return ! p.isLoading(); }, 10000);
+        auto out = renderProcessor (p, { { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100) } }, 4800, 256);
+        check (p.getLoadError().isNotEmpty() && peakOf (out) == 0.0f, "missing instrument after a loaded one: silence, not the previous sound");
+        renderProcessor (p, { { 0, juce::MidiMessage::allSoundOff (1) } }, 4800, 256);
+        loadInto (p, pianoId, 48000, 256);
+    }
+    {
+        // Offline bounce of a just-opened project: the restored instrument plays, not the default one.
+        const auto target = m->instruments.back().id;
+        juce::MemoryBlock st;
+        {
+            auto vt = p.apvts.copyState(); vt.setProperty ("instrumentId", target, nullptr);
+            auto xml = vt.createXml(); juce::AudioProcessor::copyXmlToBinary (*xml, st);
+        }
+        SwellKeysProcessor q2;                                  // library already scanned: a default would be picked
+        q2.setStateInformation (st.getData(), (int) st.getSize());   // host restores before any message is processed
+        q2.setNonRealtime (true);
+        q2.setPlayConfigDetails (0, 2, 48000, 512);
+        q2.prepareToPlay (48000, 512);
+        juce::AudioBuffer<float> b (2, 512); juce::MidiBuffer mb;
+        mb.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 0);
+        q2.processBlock (b, mb);
+        pumpMessages (300);   // a late default selection must not override the restored instrument
+        check (q2.getLoadedInstrumentId() == target && q2.getSelectedInstrumentId() == target && b.getMagnitude (0, 0, 512) > 0.0f,
+               "offline render right after restore plays the restored instrument", q2.getLoadedInstrumentId());
+    }
+}
+
+static void writeMappingReport (const juce::File& root, const juce::File& outFile)
+{
+    section ("Mapping report with full analysis");
+    DisplayNames names; names.loadBuiltIn(); names.loadOverrides (root);
+    auto model = LibraryScanner::scan (root, names);
+    for (auto& inst : model.instruments)
+    {
+        auto r = loadInstrument (inst, root, {}, {}, nullptr);
+        for (auto& s : inst.samples)
+            for (auto& [path, a] : r.analyses) if (path == s.relativePath) s.analysis = a;
+    }
+    outFile.replaceWithText (LibraryIndex::mappingReport (model));
+    int analysed = 0, ok = 0, low = 0;
+    for (auto& inst : model.instruments) for (auto& s : inst.samples)
+        if (s.analysis.done) { ++analysed; if (s.analysis.pitchConfidence < 0.5f) ++low; else if (std::abs (s.analysis.centsFromRoot) <= 35.0f) ++ok; }
+    check (analysed == model.totalSamples, "report written: " + outFile.getFullPathName(),
+           juce::String (ok) + "/" + juce::String (analysed) + " samples within 35 cents of their root, " + juce::String (low) + " low-confidence");
+}
+
+int main (int argc, char* argv[])
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    swell::Licence::unlockForTesting();
+    juce::StringArray args;
+    for (int i = 1; i < argc; ++i) args.add (argv[i]);
+    const bool quick = args.contains ("--quick");
+    args.removeString ("--quick");
+    juce::String reportPath;
+    for (int i = 0; i < args.size(); ++i) if (args[i] == "--report") { reportPath = args[i + 1]; args.removeRange (i, 2); break; }
+
+    auto support = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("swellkeys-test-support");
+    support.deleteRecursively();
+    paths::setSupportFolderOverride (support);
+
+    testNoteNames();
+    testKeyMapAndEnvelope();
+    testVoices();
+    testRegressions();
+
+    juce::File root (args.isEmpty() ? juce::SystemStats::getEnvironmentVariable ("SWELL_KEYS_LIBRARY", {}) : args[0]);
+    if (root.isDirectory())
+    {
+        paths::setLibraryRootOverride (root);
+        testLibrary (root, quick);
+        testProcessor (root, quick);
+        if (reportPath.isNotEmpty()) writeMappingReport (root, juce::File (reportPath));
+    }
+    else
+        std::cout << "\n(library tests skipped: pass the library folder or set SWELL_KEYS_LIBRARY)\n";
+
+    support.deleteRecursively();
+    std::cout << "\n" << passed << " passed, " << failed << " failed\n";
+    for (auto& f : failures) std::cout << "  FAILED: " << f << "\n";
+    return failed == 0 ? 0 : 1;
+}
