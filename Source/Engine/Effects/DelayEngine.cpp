@@ -53,12 +53,12 @@ void DelayEngine::Line::clearRecent (int samples) noexcept
     for (int i = -4; i < n; ++i) buf[(size_t) ((w - 1 - i) & mask)] = 0.0f;
 }
 
-float DelayEngine::Line::read (float d) const noexcept
+float DelayEngine::Line::read (double d) const noexcept
 {
     // Integer and fractional parts kept apart: (float) w - d would lose the fraction once the write index is large
     // (a 4 s line at 192 kHz has 2^20 slots).
     const int di = (int) d;
-    const float frac = d - (float) di;
+    const float frac = (float) (d - (double) di);
     const int i = frac > 0.0f ? w - di - 1 : w - di;
     const float f = frac > 0.0f ? 1.0f - frac : 0.0f;
     const float xm1 = buf[(size_t) ((i - 1) & mask)], x0 = buf[(size_t) (i & mask)], x1 = buf[(size_t) ((i + 1) & mask)], x2 = buf[(size_t) ((i + 2) & mask)];
@@ -72,7 +72,7 @@ void DelayEngine::prepare (double sampleRate)
     const int maxSamples = (int) (sr * (kMaxDelaySeconds + 0.2f)) + 16;
     lineL.prepare (maxSamples);
     lineR.prepare (maxSamples);
-    timeGlide = 1.0f - std::exp (-1.0f / (0.08f * sr));
+    timeGlide = 1.0 - std::exp (-1.0 / (0.08 * (double) sr));
     paramGlide = 1.0f - std::exp (-1.0f / (0.02f * sr));
     modeStep = 1.0f / (0.01f * sr);
     prepared = true;
@@ -114,7 +114,7 @@ void DelayEngine::setSettings (const DelaySettings& np) noexcept
     if (primed && prepared)
     {
         // First settings after a reset: no glide from stale values.
-        dSm = p.timeSeconds * sr;
+        dSm = (double) p.timeSeconds * (double) sr;
         fbSm = p.feedback;
         lowSm = p.lowCut;
         highSm = p.highCut;
@@ -150,13 +150,13 @@ void DelayEngine::process (const float* inL, const float* inR, float* wetL, floa
         return;
     }
     updateFilters (n);
-    const float maxD = sr * (kMaxDelaySeconds + 0.1f);
-    const float target = p.timeSeconds * sr;
+    const double maxD = (double) sr * (kMaxDelaySeconds + 0.1);
+    const double target = (double) p.timeSeconds * (double) sr;
     for (int s = 0; s < n; ++s)
     {
         // Time glide: smooth, and never faster than 0.75 sample per sample (pitch stays within 0.25x .. 1.75x).
-        const float step = juce::jlimit (-maxRate, maxRate, (target - dSm) * timeGlide);
-        dSm = std::abs (target - dSm) < 1.0e-3f ? target : dSm + step;
+        const double step = juce::jlimit (-maxRate, maxRate, (target - dSm) * timeGlide);
+        dSm = std::abs (target - dSm) < 1.0e-3 ? target : dSm + step;
         fbSm += (p.feedback - fbSm) * paramGlide;
         widthSm += (p.width - widthSm) * paramGlide;
         // A mode change fades the echoes out (10 ms), switches the routing, then fades them back in.
@@ -168,7 +168,7 @@ void DelayEngine::process (const float* inL, const float* inR, float* wetL, floa
         else if (modeFade < 1.0f) modeFade = std::min (1.0f, modeFade + modeStep);
 
         const float xl = inL[s], xr = inR[s];
-        const float d = juce::jlimit (2.0f, maxD, dSm);
+        const double d = juce::jlimit (2.0, maxD, dSm);
         const float yl = lpL.process (hpL.process (lineL.read (d)));
         float ol, orr;
         if (mode == (int) DelayMode::mono)

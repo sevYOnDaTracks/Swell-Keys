@@ -25,7 +25,7 @@ struct ChangeCounter : juce::ChangeListener
 
 juce::File makeTempFolder (const juce::String& name)
 {
-    auto f = juce::File::getSpecialLocation (juce::File::tempDirectory)
+    auto f = testTempFolder()
                  .getChildFile ("swellkeys-" + name + "-" + juce::String::toHexString (juce::Random().nextInt64()));
     f.deleteRecursively();
     f.createDirectory();

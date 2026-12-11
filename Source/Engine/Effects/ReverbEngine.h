@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <array>
 #include <vector>
 
@@ -12,7 +13,9 @@
 //  - five algorithms (Room, Hall, Plate, Chamber, Ambient), each a full configuration of the engine (line lengths and
 //    spread, size range, diffusion and number of diffusers, modulation, early reflection family and level, decay
 //    character, low-frequency level, tone), instead of 50 hardware-style programs;
-//  - continuous Size and Pre-delay (fractional reads that glide: no click while they move);
+//  - continuous Size and Pre-delay (fractional reads that glide: no click while they move; the pre-delay read head
+//    moves at most half a sample per sample, so even a 0 <-> 250 ms jump never plays the input backwards and keeps
+//    its pitch within 0.5x .. 1.5x while it glides);
 //  - HQ: 16 delay lines instead of 8 and two more diffusers (denser, smoother tail);
 //  - stereo width; no allocation outside prepare(), no locks.
 namespace swellkeys::fx
@@ -44,6 +47,10 @@ public:
     // After a sleep (the network has been fed silence for longer than its longest path): snaps the glides, and
     // rebuilds the configuration only if the algorithm or HQ changed meanwhile.
     void wake() noexcept;
+    // Leaving the chain's idle state (silent input for longer than the input history, silent tail): the pending
+    // algorithm / HQ switch is applied at once and the glides snap (wake()), so the next note's attack is not fed
+    // into the old network and then cleared by a switch that waited for a fade.
+    void resumeFromIdle() noexcept { wake(); }
     // Any time (audio thread). Algorithm or HQ changes switch with a short fade (the tail restarts).
     void setSettings (const ReverbSettings&) noexcept;
     // Wet signal only. 'in' and 'out' must not overlap. Any n.
@@ -51,6 +58,9 @@ public:
 
     // Longest decay of the low band for these settings (tail estimate).
     static float decayCeilingSeconds (const ReverbSettings&) noexcept;
+    // Pre-delay currently applied (glides towards the setting).
+    float currentPredelayMs() const noexcept { return (float) (preSm * 1000.0 / (double) sr); }
+    static constexpr double kMaxPredelayRate = 0.5;   // samples per sample
 
 private:
     struct OnePole
@@ -83,12 +93,18 @@ private:
     void applyAlgorithm() noexcept;     // rebuilds the configuration (clears the state)
     void buildTaps() noexcept;
     void updateGains() noexcept;
+    double predelayTargetSamples() const noexcept
+    {
+        return (double) std::clamp (target.predelayMs, 0.0f, kMaxPredelayMs) * 0.001 * (double) sr;
+    }
 
     float sr = 48000.0f;
     ReverbSettings target, active;      // 'active' = the configuration currently running (algorithm, HQ)
     bool prepared = false, switching = false, gainsDirty = true;
     float fade = 1.0f, fadeStep = 0.001f;
-    float preSm = 0.0f, sizeSm = 1.0f, glidePre = 0.001f, glideSize = 0.001f, sizeAtGains = -1.0f;
+    // Pre-delay in samples, glided in double (in float, 250 ms at 192 kHz would stall a few samples short of its target).
+    double preSm = 0.0, glidePre = 0.001;
+    float sizeSm = 1.0f, glideSize = 0.001f, sizeAtGains = -1.0f;
     float widthSm = 1.0f;
     int numLines = 8, numDiffusers = 4;
 

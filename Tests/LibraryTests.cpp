@@ -743,7 +743,7 @@ void runLibraryTests (const juce::File& libraryRoot, bool quick)
     juce::Array<juce::File> indexesBefore;
     paths::supportFolder().findChildFiles (indexesBefore, juce::File::findFiles, false, "LibraryIndex-*.json");
 
-    auto base = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("swellkeys-library-tests");
+    auto base = testTempFolder().getChildFile ("swellkeys-library-tests");
     base.deleteRecursively();
     base.createDirectory();
 

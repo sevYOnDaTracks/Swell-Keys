@@ -49,7 +49,10 @@ public:
     void setSettings (const DelaySettings&) noexcept;
     // Wet signal only. 'in' and 'out' must not overlap. Any n.
     void process (const float* inL, const float* inR, float* wetL, float* wetR, int n) noexcept;
-    float currentDelaySeconds() const noexcept { return dSm / sr; }
+    // Leaving the chain's idle state (silent input, silent echoes). Nothing to do: the lines keep their state and a
+    // pending time or mode change glides / fades as usual without losing input (unlike a reverb algorithm switch).
+    void resumeFromIdle() noexcept {}
+    float currentDelaySeconds() const noexcept { return (float) (dSm / (double) sr); }
 
 private:
     struct Biquad
@@ -66,7 +69,7 @@ private:
         void clear() noexcept;
         void clearRecent (int samples) noexcept;
         void push (float x) noexcept { buf[(size_t) w] = x; w = (w + 1) & mask; }
-        float read (float d) const noexcept;
+        float read (double d) const noexcept;
     };
     void updateFilters (int n) noexcept;
 
@@ -74,8 +77,11 @@ private:
     float sr = 48000.0f;
     Line lineL, lineR;
     Biquad hpL, hpR, lpL, lpR;
-    float dSm = 0.0f, fbSm = 0.0f, lowSm = 150.0f, highSm = 6000.0f, widthSm = 1.0f;
-    float timeGlide = 0.001f, paramGlide = 0.001f, maxRate = 0.75f, modeFade = 1.0f, modeStep = 0.001f;
+    // The read position glides in double: in float, at 4 s and 192 kHz (768000 samples, one step = 0.0625), the
+    // exponential glide's step rounds to nothing hundreds of samples before the target and the time would stall there.
+    double dSm = 0.0, timeGlide = 0.001, maxRate = 0.75;
+    float fbSm = 0.0f, lowSm = 150.0f, highSm = 6000.0f, widthSm = 1.0f;
+    float paramGlide = 0.001f, modeFade = 1.0f, modeStep = 0.001f;
     int mode = (int) DelayMode::pingPong;
     bool primed = true, prepared = false;
 };

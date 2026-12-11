@@ -105,7 +105,7 @@ void ReverbEngine::prepare (double sampleRate)
     for (auto* d : { &difL, &difR })
         for (auto& ap : *d) ap.l.init ((int) ((maxDifMs + 1.0f) * 0.001f * sr) + 4);
     fadeStep = 1.0f / (0.015f * sr);
-    glidePre = 1.0f - std::exp (-1.0f / (0.08f * sr));
+    glidePre = 1.0 - std::exp (-1.0 / (0.08 * (double) sr));
     glideSize = 1.0f - std::exp (-1.0f / (0.15f * sr));
     prepared = true;
     reset();
@@ -116,7 +116,7 @@ void ReverbEngine::reset() noexcept
     if (! prepared) return;
     active = target;
     applyAlgorithm();
-    preSm = juce::jlimit (0.0f, kMaxPredelayMs, target.predelayMs) * 0.001f * sr;
+    preSm = predelayTargetSamples();
     sizeSm = sizeFactor (algorithms[(size_t) active.algorithm], target.size);
     widthSm = juce::jlimit (0.0f, 1.5f, target.width);
     fade = 1.0f;
@@ -128,7 +128,7 @@ void ReverbEngine::wake() noexcept
 {
     if (! prepared) return;
     if (target.algorithm != active.algorithm || target.hq != active.hq) { reset(); return; }
-    preSm = juce::jlimit (0.0f, kMaxPredelayMs, target.predelayMs) * 0.001f * sr;
+    preSm = predelayTargetSamples();
     sizeSm = sizeFactor (algorithms[(size_t) active.algorithm], target.size);
     widthSm = juce::jlimit (0.0f, 1.5f, target.width);
     fade = 1.0f;
@@ -286,7 +286,7 @@ void ReverbEngine::process (const float* xl, const float* xr, float* outL, float
     const float sizeTarget = sizeFactor (a, target.size);
     if (gainsDirty || std::abs (sizeSm - sizeAtGains) > 1e-4f * sizeSm) updateGains();
 
-    const float preTarget = juce::jlimit (0.0f, kMaxPredelayMs, target.predelayMs) * 0.001f * sr;
+    const double preTarget = predelayTargetSamples();
     const float widthTarget = juce::jlimit (0.0f, 1.5f, target.width);
     const bool er = erLevel > 0.0f || erFeed > 0.0f;
     const int lines = numLines, difs = numDiffusers;
@@ -294,7 +294,10 @@ void ReverbEngine::process (const float* xl, const float* xr, float* outL, float
 
     for (int i = 0; i < n; ++i)
     {
-        preSm += (preTarget - preSm) * glidePre;
+        // Pre-delay glide with a speed limit: a large jump (preset, typed value, stepped automation) would otherwise
+        // move the read head faster than real time and play the input backwards, pitch-shifted, into the tail.
+        preSm += juce::jlimit (-kMaxPredelayRate, kMaxPredelayRate, (preTarget - preSm) * glidePre);
+        const float pre = (float) preSm;
         sizeSm += (sizeTarget - sizeSm) * glideSize;
         widthSm += (widthTarget - widthSm) * glideSize;
         inL.push (xl[i]);
@@ -304,10 +307,10 @@ void ReverbEngine::process (const float* xl, const float* xr, float* outL, float
         float eL = 0.0f, eR = 0.0f;
         if (er)
         {
-            for (auto& t : tapsL) eL += t.g * (t.cross ? inR : inL).agof (std::min (maxIn, preSm + t.d * sizeSm));
-            for (auto& t : tapsR) eR += t.g * (t.cross ? inL : inR).agof (std::min (maxIn, preSm + t.d * sizeSm));
+            for (auto& t : tapsL) eL += t.g * (t.cross ? inR : inL).agof (std::min (maxIn, pre + t.d * sizeSm));
+            for (auto& t : tapsR) eR += t.g * (t.cross ? inL : inR).agof (std::min (maxIn, pre + t.d * sizeSm));
         }
-        float dL = inL.agof (preSm) + erFeed * eL, dR = inR.agof (preSm) + erFeed * eR;
+        float dL = inL.agof (pre) + erFeed * eL, dR = inR.agof (pre) + erFeed * eR;
         for (int k = 0; k < difs; ++k) dL = difL[(size_t) k].process (dL);
         for (int k = 0; k < difs; ++k) dR = difR[(size_t) k].process (dR);
 
@@ -361,7 +364,7 @@ void ReverbEngine::process (const float* xl, const float* xr, float* outL, float
     }
     // Glides land exactly on their target (width 0 must give an exactly mono output).
     if (std::abs (widthSm - widthTarget) < 1.0e-4f) widthSm = widthTarget;
-    if (std::abs (preSm - preTarget) < 1.0e-3f) preSm = preTarget;
+    if (std::abs (preSm - preTarget) < 1.0e-3) preSm = preTarget;
     // Keeps the quadrature oscillators on the unit circle (rounding drift).
     for (int k = 0; k < lines; ++k)
     {

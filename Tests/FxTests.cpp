@@ -796,10 +796,104 @@ void testChainDynamics()
     }
 }
 
+// Regressions of the review of 16c4dd5: pre-delay read-head speed, delay time glide precision, settings changed
+// while the reverb is idle.
+void testGlidesAndIdleSwitch()
+{
+    section ("Effects: glide limits and precision, switching the reverb while idle");
+    {
+        // Pre-delay jumps (preset load, typed value, stepped automation): the read head of the pre-delay line must never
+        // move faster than half a sample per sample (otherwise the input is played backwards / pitch-shifted into the
+        // tail), at any sample rate, and must land exactly on the target.
+        bool ok = true;
+        juce::String detail;
+        for (double sr : { 48000.0, 192000.0 })
+        {
+            ReverbEngine eng;
+            eng.prepare (sr);
+            ReverbSettings rs;
+            rs.predelayMs = 20.0f;
+            eng.setSettings (rs);
+            eng.reset();
+            float in[1] = { 0.0f }, ol[1], orr[1];
+            double fastest = 0.0;
+            for (float to : { 250.0f, 0.0f, 250.0f })
+            {
+                rs.predelayMs = to;
+                eng.setSettings (rs);
+                double last = eng.currentPredelayMs();
+                for (int i = 0; i < (int) (2.5 * sr); ++i)
+                {
+                    eng.process (in, in, ol, orr, 1);
+                    const double now = eng.currentPredelayMs();
+                    fastest = std::max (fastest, std::abs (now - last) * 0.001 * sr);
+                    last = now;
+                }
+                ok &= std::abs (eng.currentPredelayMs() - to) < 1.0e-4f;
+                detail << juce::String (sr / 1000.0, 0) << " kHz -> " << juce::String (eng.currentPredelayMs(), 4) << " ms; ";
+            }
+            ok &= fastest <= ReverbEngine::kMaxPredelayRate + 0.01;   // + the float rounding of the reported value
+            detail << "fastest " << juce::String (fastest, 3) << " samples/sample; ";
+        }
+        check (ok, "pre-delay 20 -> 250 -> 0 -> 250 ms jumps: read head never faster than 0.5 sample per sample, lands on the target",
+               detail.trim());
+    }
+    {
+        // Long synced delay time changes: the glide must reach the target exactly (a float glide stalled up to 480
+        // samples short at 192 kHz, so synced echoes stayed off the beat).
+        struct Case { double sr; float from, to; };
+        bool ok = true;
+        juce::String detail;
+        for (auto c : { Case { 192000.0, 2.0f, 4.0f }, Case { 192000.0, 1.0f, 0.5f }, Case { 96000.0, 2.0f, 4.0f }, Case { 48000.0, 2.0f, 4.0f } })
+        {
+            DelayEngine d;
+            d.prepare (c.sr);
+            DelaySettings ds;
+            ds.timeSeconds = c.from;
+            d.setSettings (ds);
+            std::vector<float> z (32, 0.0f), wl (32), wr (32);
+            d.process (z.data(), z.data(), wl.data(), wr.data(), 32);
+            ds.timeSeconds = c.to;
+            d.setSettings (ds);
+            for (int pos = 0; pos < (int) (8.0 * c.sr); pos += 32) d.process (z.data(), z.data(), wl.data(), wr.data(), 32);
+            const double errSamples = std::abs ((double) d.currentDelaySeconds() - (double) c.to) * c.sr;
+            ok &= errSamples < 0.01;
+            detail << juce::String (c.sr / 1000.0, 0) << " kHz " << juce::String (c.from, 1) << " -> " << juce::String (c.to, 1) << " s: "
+                   << juce::String (errSamples, 2) << " samples off; ";
+        }
+        check (ok, "delay time 2 -> 4 s and 1 -> 0.5 s at up to 192 kHz: the glide lands exactly on the target", detail.trim());
+    }
+    {
+        // Algorithm or HQ changed while the reverb is idle (on, silent input, silent tail): the next note must reach the
+        // new reverb whole, like a reverb that was just switched on with these settings.
+        const double sr = 48000.0;
+        struct Case { const char* what; FxSettings before, after; };
+        auto room = reverbOnly (0, 1.0f), plate = reverbOnly (2, 1.0f), hall = reverbOnly (1, 1.0f), hallHq = hall;
+        hallHq.reverb.hq = true;
+        for (const auto& c : { Case { "Room -> Plate", room, plate }, Case { "Hall -> Hall HQ", hall, hallHq } })
+        {
+            EffectsChain chain;
+            chain.prepare (sr);
+            run (chain, noise (sr, 0.3, 0.3f, 3), c.before);
+            run (chain, Stereo ((size_t) (6.0 * sr)), c.before);
+            const bool idle = chain.isReverbRunning() && ! chain.isReverbProcessing();
+            const auto out = run (chain, impulse (sr, 1.0), c.after);
+            const auto ref = reverbIR (c.after, sr, 1.0);
+            auto db = [] (double a, double b) { return 10.0 * std::log10 ((a + 1e-30) / (b + 1e-30)); };
+            const size_t early = (size_t) (0.03 * sr);
+            const double dbEarly = db (energy (out, 0, early), energy (ref, 0, early)), dbAll = db (energy (out, 0, out.size()), energy (ref, 0, ref.size()));
+            check (idle && std::abs (dbEarly) < 1.0 && std::abs (dbAll) < 1.0,
+                   juce::String (c.what) + " while idle: the next note's attack reaches the new reverb whole (same energy as a fresh start)",
+                   juce::String ("first 30 ms ") + juce::String (dbEarly, 2) + " dB, 1 s " + juce::String (dbAll, 2) + " dB vs fresh"
+                       + (idle ? "" : " (stage was not idle)"));
+        }
+    }
+}
+
 void testProcessor (const juce::File& libraryRoot, bool quick)
 {
     section ("Effects in the processor");
-    auto base = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("swellkeys-fx-tests");
+    auto base = testTempFolder().getChildFile ("swellkeys-fx-tests");
     base.deleteRecursively();
     auto lib = base.getChildFile ("Library");
     const bool written = writeTone (lib.getChildFile ("Keys/Tone/Tone C4.wav"), 48, 1.0) && writeTone (lib.getChildFile ("Keys/Tone/Tone C5.wav"), 60, 1.0);
@@ -1001,5 +1095,6 @@ void runFxTests (const juce::File& libraryRoot, bool quick)
     testReverbControls();
     testDelay();
     testChainDynamics();
+    testGlidesAndIdleSwitch();
     testProcessor (libraryRoot, quick);
 }

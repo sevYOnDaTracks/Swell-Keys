@@ -76,6 +76,8 @@ void EffectsChain::runStage (Stage& st, Engine& engine, bool on, float mix, int 
         }
         st.idle = false;
         st.quietSamples = 0;
+        // Settings changed while idle (e.g. the reverb algorithm) take effect at once: nothing is ringing.
+        engine.resumeFromIdle();
     }
 
     float inL[kSubBlock], inR[kSubBlock], wetL[kSubBlock], wetR[kSubBlock], gate[kSubBlock];

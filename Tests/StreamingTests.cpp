@@ -274,6 +274,27 @@ LoadResult load (const InstrumentEntry& e, const juce::File& root, const LoadOpt
     return loadInstrument (e, root, o, {}, nullptr);
 }
 
+// RAM and streamed loads of one synthetic instrument. The files may have gone since the scan (e.g. deleted by another
+// process): a test that needs both returns when 'ok' is false instead of using a null instrument or an empty streamer.
+struct LoadedPair
+{
+    const InstrumentEntry* entry = nullptr;
+    LoadResult ram, st;
+    bool ok = false;
+};
+
+LoadedPair loadPair (const TestLibrary& lib, const juce::String& folder, const LoadOptions& streamed)
+{
+    LoadedPair p;
+    p.entry = lib.find (folder);
+    if (p.entry == nullptr) { check (false, folder + " scanned"); return p; }
+    p.ram = load (*p.entry, lib.root, streamingOptions (StreamingMode::off));
+    p.st = load (*p.entry, lib.root, streamed);
+    p.ok = p.ram.instrument != nullptr && p.st.instrument != nullptr && p.st.instrument->streamer.has_value();
+    if (! p.ok) check (false, folder + " loads in RAM and streamed", p.ram.error + " | " + p.st.error);
+    return p;
+}
+
 juce::String mb (size_t bytes) { return juce::File::descriptionOfSizeInBytes ((juce::int64) bytes); }
 
 //==============================================================================
@@ -383,9 +404,11 @@ void testExactness (const TestLibrary& lib, bool quick)
 void testRealtimeUnderrun (const TestLibrary& lib)
 {
     section ("Streaming: realtime underrun (streamer paused)");
-    const auto* e = lib.find ("Synth A");
-    auto ram = load (*e, lib.root, streamingOptions (StreamingMode::off));
-    auto st = load (*e, lib.root, streamingOptions (StreamingMode::always));
+    auto pair = loadPair (lib, "Synth A", streamingOptions (StreamingMode::always));
+    if (! pair.ok) return;
+    const auto* e = pair.entry;
+    auto& ram = pair.ram;
+    auto& st = pair.st;
     auto& streamer = (*st.instrument->streamer).getObject();
     check (streamer.waitUntilAllIdle (3000), "every channel idle before the test");
     streamer.resetStatistics();
@@ -432,6 +455,7 @@ void testRealtimeUnderrun (const TestLibrary& lib)
     // Instrument dropped while its channel is still being cancelled: the channel keeps the file description alive.
     {
         auto again = load (*e, lib.root, streamingOptions (StreamingMode::always));
+        if (again.instrument == nullptr) { check (false, "Synth A reloads", again.error); return; }
         std::vector<StreamSource::Ptr> sources;
         for (auto& smp : again.instrument->samples) if (smp.stream != nullptr) sources.push_back (smp.stream);
         auto refs = [&] { int n = 0; for (auto& p : sources) n += p->getReferenceCount(); return n; };
@@ -456,10 +480,11 @@ void testRealtimeUnderrun (const TestLibrary& lib)
 void testRealtimeLargeBlocks (const TestLibrary& lib)
 {
     section ("Streaming: realtime, large host buffers at high pitch");
-    const auto* e = lib.find ("Synth A");
-    auto ram = load (*e, lib.root, streamingOptions (StreamingMode::off));
     // Default preload (65536 frames, 1.4 s at 48 kHz): the first block plays from RAM while the ring fills.
-    auto st = load (*e, lib.root, streamingOptions (StreamingMode::always, LibraryService::defaultPreloadFrames));
+    auto pair = loadPair (lib, "Synth A", streamingOptions (StreamingMode::always, LibraryService::defaultPreloadFrames));
+    if (! pair.ok) return;
+    auto& ram = pair.ram;
+    auto& st = pair.st;
     auto& streamer = (*st.instrument->streamer).getObject();
     const int note = sampledRoots (*ram.instrument)[2];
     check (st.instrument->streamedSampleCount() > 0, "instrument streamed with the default preload");
@@ -500,9 +525,10 @@ void testRealtimeLargeBlocks (const TestLibrary& lib)
 void testExhaustionAndLifecycle (const TestLibrary& lib, bool quick)
 {
     section ("Streaming: channel exhaustion");
-    const auto* e = lib.find ("Synth A");
-    auto ram = load (*e, lib.root, streamingOptions (StreamingMode::off));
-    auto st = load (*e, lib.root, streamingOptions (StreamingMode::always));
+    auto pair = loadPair (lib, "Synth A", streamingOptions (StreamingMode::always));
+    if (! pair.ok) return;
+    auto& ram = pair.ram;
+    auto& st = pair.st;
     auto& streamer = (*st.instrument->streamer).getObject();
     streamer.waitUntilAllIdle (3000);
     streamer.resetStatistics();
@@ -623,9 +649,10 @@ void testExhaustionAndLifecycle (const TestLibrary& lib, bool quick)
     section ("Streaming: two plug-in instances rendering at the same time");
     {
         // Synth C has no release samples: 71 voices per instance, well within the shared pool of channels.
-        const auto* ec = lib.find ("Synth C");
-        auto ramC = load (*ec, lib.root, streamingOptions (StreamingMode::off));
-        auto stC = load (*ec, lib.root, streamingOptions (StreamingMode::always));
+        auto pairC = loadPair (lib, "Synth C", streamingOptions (StreamingMode::always));
+        if (! pairC.ok) return;
+        auto& ramC = pairC.ram;
+        auto& stC = pairC.st;
         streamer.waitUntilAllIdle (3000);
         streamer.resetStatistics();
         std::vector<Ev> evs;
@@ -688,6 +715,26 @@ void testDamagedFiles (const juce::File& tmp, const DisplayNames& names)
     }
 }
 
+// The library vanished after the scan (as when another test process deletes the temporary folder): every test that
+// loads 'Synth A' / 'Synth C' must report a failure, not dereference a null instrument or an empty streamer (SEGV).
+void testVanishedLibrary (const TestLibrary& lib, const juce::File& tmp)
+{
+    section ("Streaming tests: library deleted after the scan");
+    TestLibrary gone = lib;
+    gone.root = tmp.getChildFile ("Deleted Library");   // never written: every file of the scanned model is missing
+    gone.root.deleteRecursively();
+    int reported = 0;
+    {
+        ExpectedFailures expected;
+        testRealtimeUnderrun (gone);
+        testRealtimeLargeBlocks (gone);
+        testExhaustionAndLifecycle (gone, true);
+        reported = expected.count();
+    }
+    check (reported >= 3, "realtime underrun, large blocks and exhaustion tests report the missing files instead of crashing",
+           juce::String (reported) + " failure(s) reported");
+}
+
 void testRealLibrary (const juce::File& root, bool quick)
 {
     section ("Streaming with the real library (" + root.getFullPathName() + ")");
@@ -725,7 +772,7 @@ void testRealLibrary (const juce::File& root, bool quick)
 
 void runStreamingTests (const juce::File& libraryRoot, bool quick)
 {
-    auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("swellkeys-streaming-test");
+    auto tmp = testTempFolder().getChildFile ("swellkeys-streaming-test");
     tmp.deleteRecursively();
 
     // A small library: 16-bit stereo 48 kHz with release samples, a looped and a short sample; 24-bit mono 44.1 kHz
@@ -764,6 +811,7 @@ void runStreamingTests (const juce::File& libraryRoot, bool quick)
         testRealtimeUnderrun (lib);
         testRealtimeLargeBlocks (lib);
         testExhaustionAndLifecycle (lib, quick);
+        testVanishedLibrary (lib, tmp);
     }
     testDamagedFiles (tmp, names);
     tmp.deleteRecursively();

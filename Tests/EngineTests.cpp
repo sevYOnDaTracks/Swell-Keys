@@ -31,11 +31,36 @@ using namespace swellkeys;
 
 static int passed = 0, failed = 0;
 static juce::StringArray failures;
+static int expectingFailures = 0, expectedFailures = 0;
 
 void check (bool ok, const juce::String& what, const juce::String& detail)
 {
+    const juce::String text = what + (detail.isNotEmpty() ? "  (" + detail + ")" : juce::String());
+    if (expectingFailures > 0)
+    {
+        if (! ok) ++expectedFailures;
+        std::cout << (ok ? "  [ok, not counted]   " : "  [expected failure] ") << text << std::endl;
+        return;
+    }
     if (ok) ++passed; else { ++failed; failures.add (what + (detail.isNotEmpty() ? " -> " + detail : juce::String())); }
-    std::cout << (ok ? "  [ok]   " : "  [FAIL] ") << what << (detail.isNotEmpty() ? "  (" + detail + ")" : juce::String()) << std::endl;
+    std::cout << (ok ? "  [ok]   " : "  [FAIL] ") << text << std::endl;
+}
+
+ExpectedFailures::ExpectedFailures() : before (expectedFailures) { ++expectingFailures; }
+ExpectedFailures::~ExpectedFailures() { --expectingFailures; }
+int ExpectedFailures::count() const { return expectedFailures - before; }
+
+juce::File testTempFolder()
+{
+    static const juce::File folder = []
+    {
+        auto f = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                     .getChildFile ("swellkeys-tests-" + juce::String::toHexString (juce::Random().nextInt64()));
+        f.deleteRecursively();
+        f.createDirectory();
+        return f;
+    }();
+    return folder;
 }
 
 void section (const juce::String& s) { std::cout << "\n== " << s << std::endl; }
@@ -409,7 +434,7 @@ static void testRegressions()
     }
     {
         // Corrupted / hand-edited index: no crash, bad entries skipped.
-        auto f = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("swellkeys-bad-index.json");
+        auto f = testTempFolder().getChildFile ("swellkeys-bad-index.json");
         f.replaceWithText (R"({"formatVersion":)" + juce::String (LibraryIndex::formatVersion)
                            + R"(,"root":"/x","manualRoots":{"a.wav":61},"samples":[5,"text",{"path":""},{"path":"a.wav","size":1,"info":{"keys":7,"vels":[1],"loop":[3]},"analysis":[1]},{"path":"b.wav","info":4}]})");
         LibraryIndex idx;
@@ -420,7 +445,7 @@ static void testRegressions()
     }
     {
         // WAV with a smpl chunk declaring 2 GB, truncated: no huge allocation, no read of uninitialised memory.
-        auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("swellkeys-wav-tests");
+        auto dir = testTempFolder().getChildFile ("swellkeys-wav-tests");
         dir.createDirectory();
         const auto fmt = fmtChunkData();
         juce::int16 frames[8] {};
@@ -551,7 +576,7 @@ static void testLibrary (const juce::File& root, bool quick)
     check (model.problems.isEmpty(), "no unreadable file", model.problems.joinIntoString ("; ").substring (0, 300));
 
     LibraryIndex idx; idx.setFrom (model);
-    auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("swellkeys-index-test.json");
+    auto tmp = testTempFolder().getChildFile ("swellkeys-index-test.json");
     check (idx.save (tmp), "index saved");
     LibraryIndex back; check (back.load (tmp) && back.findSample (model.instruments[0].samples[0].relativePath) != nullptr, "index reloaded (format v" + juce::String (LibraryIndex::formatVersion) + ")");
     auto t2 = juce::Time::getMillisecondCounterHiRes();
@@ -561,7 +586,7 @@ static void testLibrary (const juce::File& root, bool quick)
     tmp.deleteFile();
 
     section ("Rescan picks up a new instrument, missing files, relocated library");
-    auto lib = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("swellkeys-test-library");
+    auto lib = testTempFolder().getChildFile ("swellkeys-test-library");
     lib.deleteRecursively();
     const auto& first = model.instruments.front();
     auto dest = lib.getChildFile ("Test Category").getChildFile ("Mini");
@@ -582,7 +607,7 @@ static void testLibrary (const juce::File& root, bool quick)
     lib.getChildFile (entry.samples[1].relativePath).deleteFile();
     auto res = loadInstrument (entry, lib, {}, {}, nullptr);
     check (res.instrument != nullptr && res.instrument->missingFiles.size() == 1 && res.instrument->samples.size() == 2, "missing file: instrument still loads, file listed as missing");
-    auto moved = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("swellkeys-test-library-moved");
+    auto moved = testTempFolder().getChildFile ("swellkeys-test-library-moved");
     moved.deleteRecursively();
     lib.moveFileTo (moved);
     auto relocated = LibraryScanner::scan (moved, names);
@@ -1144,7 +1169,7 @@ static void testDialogsAcrossEditors()
 static void testBrowserScanningMessage()
 {
     section ("Regressions: the empty browser while the library is scanned");
-    auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("swellkeys-empty-browser");
+    auto folder = testTempFolder().getChildFile ("swellkeys-empty-browser");
     folder.deleteRecursively();
     PresetManager pm;
     pm.userData().setFile (folder.getChildFile ("UserData.json"));
@@ -1165,7 +1190,7 @@ static void testBrowserScanningMessage()
 static void testReleaseTriggerTail()
 {
     section ("Regressions: the tail length covers release-trigger samples");
-    auto base = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("swellkeys-tail");
+    auto base = testTempFolder().getChildFile ("swellkeys-tail");
     base.deleteRecursively();
     auto lib = base.getChildFile ("Library");
     const bool written = writeSineWav (lib.getChildFile ("Keys/Damper/Damper C5.wav"), 60, 1.0)
@@ -1205,7 +1230,7 @@ static void testReleaseTriggerTail()
 static void testPresetsInProcessor()
 {
     section ("Presets in the processor (synthetic library)");
-    auto base = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("swellkeys-presets-processor");
+    auto base = testTempFolder().getChildFile ("swellkeys-presets-processor");
     base.deleteRecursively();
     auto lib = base.getChildFile ("Library");
     const juce::String idA = "Alpha/Sine A", idB = "Alpha/Sine B", idC = "Beta/Sine C";
@@ -1550,12 +1575,12 @@ int main (int argc, char* argv[])
     juce::String screenshotPath;
     for (int i = 0; i < args.size(); ++i) if (args[i] == "--screenshots") { screenshotPath = args[i + 1]; args.removeRange (i, 2); break; }
 
-    auto support = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("swellkeys-test-support");
+    auto support = testTempFolder().getChildFile ("swellkeys-test-support");
     support.deleteRecursively();
     paths::setSupportFolderOverride (support);
     // Every processor shares one preset manager: its user presets go to a temporary folder for the whole run
     // (the real ~/Music/Swell Audio/Swell Keys/User Presets is never read or written by the tests).
-    auto userPresets = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("swellkeys-test-user-presets");
+    auto userPresets = testTempFolder().getChildFile ("swellkeys-test-user-presets");
     userPresets.deleteRecursively();
     juce::SharedResourcePointer<PresetManager> sharedPresets;
     sharedPresets->setUserPresetFolderOverride (userPresets);
@@ -1568,6 +1593,7 @@ int main (int argc, char* argv[])
         takeScreenshots (root, juce::File::getCurrentWorkingDirectory().getChildFile (screenshotPath));
         support.deleteRecursively();
         userPresets.deleteRecursively();
+        testTempFolder().deleteRecursively();
         std::cout << "\n" << passed << " passed, " << failed << " failed\n";
         return failed == 0 ? 0 : 1;
     }
@@ -1578,6 +1604,7 @@ int main (int argc, char* argv[])
         runFxTests (root.isDirectory() ? root : juce::File(), quick);
         support.deleteRecursively();
         userPresets.deleteRecursively();
+        testTempFolder().deleteRecursively();
         std::cout << "\n" << passed << " passed, " << failed << " failed\n";
         for (auto& f : failures) std::cout << "  FAILED: " << f << "\n";
         return failed == 0 ? 0 : 1;
@@ -1614,6 +1641,7 @@ int main (int argc, char* argv[])
 
     support.deleteRecursively();
     userPresets.deleteRecursively();
+    testTempFolder().deleteRecursively();
     std::cout << "\n" << passed << " passed, " << failed << " failed\n";
     for (auto& f : failures) std::cout << "  FAILED: " << f << "\n";
     return failed == 0 ? 0 : 1;
