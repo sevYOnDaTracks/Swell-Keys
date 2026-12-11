@@ -66,7 +66,7 @@ SwellKeysEditor::SwellKeysEditor (SwellKeysProcessor& p)
     randomButton.onClick = [this]
     {
         const auto key = presets.random (proc.getCurrentPresetKey(), browser.getFilter(), random);
-        if (key.isNotEmpty()) loadPreset (key);
+        if (key.isNotEmpty()) loadPreset (key, browser.getView() != PresetManager::View::recent);
     };
     favouriteButton.onClick = [this]
     {
@@ -79,6 +79,7 @@ SwellKeysEditor::SwellKeysEditor (SwellKeysProcessor& p)
     gearButton.setClickingTogglesState (false);
     gearButton.onClick = [this] { showLibraryPage (! libraryPage.isVisible()); };
     browser.onLoad = [this] (const juce::String& key) { loadPreset (key); };
+    browser.isLibraryScanning = [this] { return ! proc.getLibrary().hasScanned() || proc.getLibrary().isScanning(); };
     browser.onRenamed = [this] (const juce::String& oldKey, const juce::String& newKey, const juce::String& name)
     {
         proc.presetRenamed (oldKey, newKey, name);
@@ -133,6 +134,7 @@ void SwellKeysEditor::changeListenerCallback (juce::ChangeBroadcaster* source)
         proc.getPresets();   // hands the new library model to the presets (their own change message follows)
         refreshInstrumentInfo();
     }
+    proc.refreshCurrentPreset();   // before reading it: user preset keys may have moved, names changed
     browser.refresh();
     if (libraryPage.isVisible()) libraryPage.refresh();
     refreshPresetInfo();
@@ -404,9 +406,9 @@ void SwellKeysEditor::refreshPresetInfo()
     content.repaint (headerArea);
 }
 
-void SwellKeysEditor::loadPreset (const juce::String& key)
+void SwellKeysEditor::loadPreset (const juce::String& key, bool addToRecents)
 {
-    if (! proc.loadPreset (key))
+    if (! proc.loadPreset (key, addToRecents))
         showError ("Load Preset", proc.getPresetError());
     refreshPresetInfo();
     refreshInstrumentInfo();
@@ -416,7 +418,8 @@ void SwellKeysEditor::loadPreset (const juce::String& key)
 void SwellKeysEditor::stepPreset (int delta)
 {
     const auto key = browser.relativeKey (proc.getCurrentPresetKey(), delta);
-    if (key.isNotEmpty()) loadPreset (key);
+    // Stepping through the Recent view must not reorder it (it would only ever alternate between two presets).
+    if (key.isNotEmpty()) loadPreset (key, browser.getView() != PresetManager::View::recent);
 }
 
 void SwellKeysEditor::showError (const juce::String& title, const juce::String& message)
@@ -445,12 +448,16 @@ void SwellKeysEditor::showSaveMenu()
         if (ed == nullptr || r == 0) return;
         if (r == 1)
         {
-            // Save keeps the preset's own tags (the user's tags live in UserData).
+            // Save keeps the preset's own tags (the user's tags live in UserData) and its current name (it may have
+            // been renamed in another instance or host since this one loaded it).
+            ed->proc.refreshCurrentPreset();
             PresetData d;
             juce::String err;
             const auto current = ed->proc.getCurrentPresetKey();
             ed->presets.load (current, d, err);
-            if (ed->proc.saveUserPreset (ed->proc.getCurrentPresetName(), d.tags, false).isEmpty())
+            const auto* currentInfo = ed->presets.find (current);
+            const auto name = currentInfo != nullptr ? currentInfo->name : ed->proc.getCurrentPresetName();
+            if (ed->proc.saveUserPreset (name, d.tags, false).isEmpty())
                 ed->showError ("Save Preset", ed->proc.getPresetError());
             ed->refreshPresetInfo();
         }

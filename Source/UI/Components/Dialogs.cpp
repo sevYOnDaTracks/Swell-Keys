@@ -9,6 +9,40 @@ namespace
 // Marks our dialogs so closeAll() only deletes those.
 const juce::Identifier kDialogTag ("swellKeysDialog");
 
+// JUCE's modal stack is process-wide: a plain modal AlertWindow would also block every other window of the process,
+// so the other Swell Keys editors of the same host (one binary for every instance) would refuse clicks and send their
+// key presses to this hidden dialog. These dialogs are modal for their own editor only.
+class EditorDialog : public juce::AlertWindow
+{
+public:
+    using juce::AlertWindow::AlertWindow;
+
+    bool canModalEventBeSentToComponent (const juce::Component* target) override
+    {
+        if (target == nullptr) return false;
+        auto* host = getParentComponent();
+        if (host == nullptr || host == target || host->isParentOf (target)) return false;   // our editor: blocked
+        // Another window: free, unless another of our dialogs (lower in the modal stack) blocks its own editor.
+        for (int i = 0; i < juce::Component::getNumCurrentlyModalComponents(); ++i)
+            if (auto* other = dynamic_cast<EditorDialog*> (juce::Component::getCurrentlyModalComponent (i)))
+                if (other != this && other->blocksItsEditor (target))
+                    return false;
+        return true;
+    }
+
+private:
+    bool blocksItsEditor (const juce::Component* target) const
+    {
+        auto* host = getParentComponent();
+        return host != nullptr && (host == target || host->isParentOf (target)) && target != this && ! isParentOf (target);
+    }
+};
+
+std::unique_ptr<juce::AlertWindow> makeDialog (const juce::String& title, const juce::String& message)
+{
+    return std::make_unique<EditorDialog> (title, message, juce::MessageBoxIconType::NoIcon);
+}
+
 void launch (juce::Component& host, std::unique_ptr<juce::AlertWindow> owned, std::function<void (juce::AlertWindow&, int)> onResult)
 {
     auto* w = owned.release();
@@ -36,7 +70,7 @@ juce::Component& hostFor (juce::Component& c)
 void askForText (juce::Component& host, const juce::String& title, const juce::String& message, const std::vector<Field>& fields,
                  const juce::String& okText, std::function<void (const juce::StringArray&)> onOk)
 {
-    auto w = std::make_unique<juce::AlertWindow> (title, message, juce::MessageBoxIconType::NoIcon);
+    auto w = makeDialog (title, message);
     for (size_t i = 0; i < fields.size(); ++i)
     {
         w->addTextEditor ("field" + juce::String ((int) i), fields[i].initialText, fields[i].label);
@@ -65,7 +99,7 @@ void askForText (juce::Component& host, const juce::String& title, const juce::S
 void confirm (juce::Component& host, const juce::String& title, const juce::String& message, const juce::String& okText,
               std::function<void()> onOk)
 {
-    auto w = std::make_unique<juce::AlertWindow> (title, message, juce::MessageBoxIconType::NoIcon);
+    auto w = makeDialog (title, message);
     w->addButton (okText, 1, juce::KeyPress (juce::KeyPress::returnKey));
     w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
     launch (host, std::move (w), [onOk] (juce::AlertWindow&, int result) { if (result == 1 && onOk) onOk(); });
@@ -73,7 +107,7 @@ void confirm (juce::Component& host, const juce::String& title, const juce::Stri
 
 void inform (juce::Component& host, const juce::String& title, const juce::String& message)
 {
-    auto w = std::make_unique<juce::AlertWindow> (title, message, juce::MessageBoxIconType::NoIcon);
+    auto w = makeDialog (title, message);
     w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
     launch (host, std::move (w), {});
 }

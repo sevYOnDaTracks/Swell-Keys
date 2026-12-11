@@ -484,6 +484,39 @@ void testService (const juce::File& base)
     check (waitScan (*svc, before) && svc->model()->missingFiles.isEmpty() && svc->model()->find ("Keys/Bell")->missingFiles.isEmpty(),
            "forgetMissing clears the reports");
     check (rescanAndWait (*svc) && svc->model()->missingFiles.isEmpty(), "and they do not come back on the next rescan");
+
+    section ("Index shared by two processes (two hosts, or a host and the standalone app)");
+    {
+        writeWav (main.getChildFile ("Keys/Bell/Bell F#5.wav"), 66);
+        check (rescanAndWait (*svc) && svc->model()->missingFiles.isEmpty(), "sample back, nothing missing");
+        main.getChildFile ("Keys/Bell/Bell F#5.wav").deleteFile();
+        check (rescanAndWait (*svc) && svc->model()->missingFiles.size() == 1, "a deleted sample is reported");
+        auto other = std::make_unique<LibraryService>();   // its own copy of the indexes, read from the same files
+        check (waitUntil ([&] { return other->hasScanned() && ! other->isScanning(); }, 30000) && other->model()->missingFiles.size() == 1,
+               "the other process reports it too");
+        before = svc->scanCount();
+        svc->forgetMissing();
+        check (waitScan (*svc, before) && svc->model()->missingFiles.isEmpty(), "'Forget missing' in the first process");
+        check (rescanAndWait (*other) && other->model()->missingFiles.isEmpty(),
+               "a rescan in the other process keeps it forgotten (index re-read before use)", other->model()->missingFiles.joinIntoString ("; "));
+        LibraryIndex onDisk;
+        check (onDisk.load (paths::indexCacheFile()) && onDisk.missingCount() == 0 && onDisk.findSample ("Keys/Bell/Bell F#5.wav") == nullptr,
+               "the index file keeps it forgotten (not overwritten by the other process's stale copy)");
+        // A manual root set in one process survives a save by the other one.
+        before = svc->scanCount();
+        svc->setManualRoot ("Keys/Bell/Bell C5.wav", 62);
+        check (waitScan (*svc, before), "manual root set in the first process");
+        check (rescanAndWait (*other) && other->model()->find ("Keys/Bell")->samples[0].rootNote == 62,
+               "the other process sees it at its next scan");
+        other->saveIndexNow();
+        other.reset();
+        LibraryIndex afterOther;
+        check (afterOther.load (paths::indexCacheFile()) && afterOther.manualRootFor ("Keys/Bell/Bell C5.wav") == 62,
+               "and does not drop it when it saves");
+        before = svc->scanCount();
+        svc->setManualRoot ("Keys/Bell/Bell C5.wav", -1);
+        check (waitScan (*svc, before) && svc->model()->find ("Keys/Bell")->samples[0].rootNote == 60, "manual root removed again");
+    }
     writeWav (main.getChildFile ("Keys/Bell/Bell F#5.wav"), 66);
     check (rescanAndWait (*svc), "rescan");
 

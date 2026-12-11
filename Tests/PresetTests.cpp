@@ -866,6 +866,50 @@ void testRealLibrary (const juce::File& root, const juce::File& tmp)
 }
 }
 
+// A preset shipped in an imported library names its instrument portably ("Keys/Wurli", the folder inside the pack):
+// it must load the instrument of its own library, not the main library's instrument with the same folder.
+void testImportedLibraryPresetResolution (const juce::File& tmp)
+{
+    section ("Presets: a preset shipped in an imported library uses that library's instrument");
+    const auto lib = makeLibrary (tmp.getChildFile ("own-root"));
+    auto m = std::make_shared<LibraryModel> (*lib.model);
+    m->instruments.push_back (instrument ("+My Bank/Pads/Air", "Air", "Pads", "Pads", 1, lib.bank));
+    PresetData portable;
+    portable.name = "Portable Wurli";
+    portable.instrumentId = "Keys/Wurli";       // also the id of the main library's Wurli
+    portable.instrumentFolder = "Keys/Wurli";
+    presetio::write (lib.bank.getChildFile ("Keys/Wurli/Portable.skpreset"), portable);
+    PresetData byFolder;
+    byFolder.name = "Air Pad";
+    byFolder.instrumentId = "Pads/Air";         // nothing with this id in the main library
+    presetio::write (lib.bank.getChildFile ("Pads/Air/Air Pad.skpreset"), byFolder);
+    PresetData explicitMain;
+    explicitMain.name = "Main Rhodes";
+    explicitMain.instrumentId = "Keys/Classic Rhodes";   // not in the bank: stays the main library's
+    presetio::write (lib.bank.getChildFile ("Keys/Main Rhodes.skpreset"), explicitMain);
+    m->presetFiles.push_back ({ 1, "Keys/Wurli/Portable.skpreset", lib.bank.getChildFile ("Keys/Wurli/Portable.skpreset") });
+    m->presetFiles.push_back ({ 1, "Pads/Air/Air Pad.skpreset", lib.bank.getChildFile ("Pads/Air/Air Pad.skpreset") });
+    m->presetFiles.push_back ({ 1, "Keys/Main Rhodes.skpreset", lib.bank.getChildFile ("Keys/Main Rhodes.skpreset") });
+
+    PresetManager pm;
+    pm.userData().setFile (tmp.getChildFile ("own-root/UserData.json"));
+    pm.setUserPresetFolderOverride (tmp.getChildFile ("own-root/User Presets"));
+    pm.setLibraryModel (m);
+    const auto* p1 = pm.find ("lib:+My Bank/Keys/Wurli/Portable.skpreset");
+    const auto* p2 = pm.find ("lib:+My Bank/Pads/Air/Air Pad.skpreset");
+    const auto* p3 = pm.find ("lib:+My Bank/Keys/Main Rhodes.skpreset");
+    PresetData d1, d2, d3;
+    juce::String err;
+    const bool loaded = p1 != nullptr && p2 != nullptr && p3 != nullptr
+                        && pm.load (p1->key, d1, err) && pm.load (p2->key, d2, err) && pm.load (p3->key, d3, err);
+    check (loaded && p1->instrumentId == "+My Bank/Keys/Wurli" && d1.instrumentId == "+My Bank/Keys/Wurli",
+           "same folder in both libraries: the preset's own library wins (listed and loaded)", p1 != nullptr ? p1->instrumentId : juce::String());
+    check (loaded && p2->instrumentId == "+My Bank/Pads/Air" && p2->instrumentAvailable && d2.instrumentId == "+My Bank/Pads/Air",
+           "instrument only in its own library: available, loads it", p2 != nullptr ? p2->instrumentId : juce::String());
+    check (loaded && p3->instrumentId == "Keys/Classic Rhodes" && d3.instrumentId == "Keys/Classic Rhodes",
+           "instrument not in its own library: the id is used as written");
+}
+
 void runPresetTests (const juce::File& libraryRoot, bool quick)
 {
     juce::ignoreUnused (quick);   // every synthetic test is fast; the library test needs a full scan anyway
@@ -874,6 +918,7 @@ void runPresetTests (const juce::File& libraryRoot, bool quick)
     testSafeFileName (tmp);
     testUserData (tmp);
     testPresetManager (tmp);
+    testImportedLibraryPresetResolution (tmp);
     if (libraryRoot.isDirectory())
         testRealLibrary (libraryRoot, tmp);
     tmp.deleteRecursively();

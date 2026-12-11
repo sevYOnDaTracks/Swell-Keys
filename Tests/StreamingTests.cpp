@@ -6,6 +6,7 @@
 #include "Engine/SampleEngine/InstrumentLoader.h"
 #include "Engine/VoiceManager/VoiceManager.h"
 #include "Library/LibraryScanner/LibraryScanner.h"
+#include "Library/LibraryService.h"
 #include "Library/Metadata/DisplayNames.h"
 #include <thread>
 
@@ -450,6 +451,52 @@ void testRealtimeUnderrun (const TestLibrary& lib)
     }
 }
 
+// Real time, large host buffers at high pitch: one block reads more frames than one ring holds. Paced like a host
+// (the streamer runs while the "host" waits for the next block): must play without underrun, like the RAM render.
+void testRealtimeLargeBlocks (const TestLibrary& lib)
+{
+    section ("Streaming: realtime, large host buffers at high pitch");
+    const auto* e = lib.find ("Synth A");
+    auto ram = load (*e, lib.root, streamingOptions (StreamingMode::off));
+    // Default preload (65536 frames, 1.4 s at 48 kHz): the first block plays from RAM while the ring fills.
+    auto st = load (*e, lib.root, streamingOptions (StreamingMode::always, LibraryService::defaultPreloadFrames));
+    auto& streamer = (*st.instrument->streamer).getObject();
+    const int note = sampledRoots (*ram.instrument)[2];
+    check (st.instrument->streamedSampleCount() > 0, "instrument streamed with the default preload");
+    struct Case { int block; float semis; };
+    for (auto c : { Case { 8192, 24.0f }, Case { 8192, 25.0f }, Case { 4096, 36.0f }, Case { 4096, 37.0f } })
+    {
+        check (streamer.waitUntilAllIdle (3000), "every channel idle before the test");
+        streamer.resetStatistics();
+        const int total = c.block * 6;
+        auto render = [&] (const Instrument& inst, bool paced)
+        {
+            VoiceManager vm; vm.prepare (48000); vm.setSettings (defaultSettings());
+            vm.setNonRealtime (false);
+            Render out;
+            out.l.assign ((size_t) total, 0.0f); out.r.assign ((size_t) total, 0.0f);
+            vm.noteOn (&inst, 0, note, 120);
+            for (int pos = 0; pos < total; pos += c.block)
+            {
+                vm.render (out.l.data() + pos, out.r.data() + pos, c.block, c.semis, c.semis);
+                out.maxChannels = juce::jmax (out.maxChannels, vm.streamingChannelsHeld());
+                if (paced) juce::Thread::sleep (juce::roundToInt (1000.0 * c.block / 48000.0));   // the host's block period
+            }
+            vm.allSoundOff();
+            for (int b = 0; b < 4; ++b) { std::vector<float> l ((size_t) c.block), r ((size_t) c.block); vm.render (l.data(), r.data(), c.block, 0, 0); }
+            return out;
+        };
+        const auto rr = render (*ram.instrument, false);
+        const auto rs = render (*st.instrument, true);
+        const float d = maxDiff (rr, rs);
+        const double inc = std::exp2 (c.semis / 12.0);
+        check (streamer.underruns() == 0 && d <= 1.0e-6f && rs.maxChannels > 0 && peak (rr.l) > 0.01f,
+               "block " + juce::String (c.block) + " at +" + juce::String (c.semis, 0) + " semitones (" + juce::String (c.block * inc, 0)
+                   + " frames per block, ring " + juce::String (DiskStreamer::kRingFrames) + "): no underrun, streamed == RAM",
+               juce::String (streamer.underruns()) + " underruns, max diff " + juce::String (d, 9));
+    }
+}
+
 void testExhaustionAndLifecycle (const TestLibrary& lib, bool quick)
 {
     section ("Streaming: channel exhaustion");
@@ -715,6 +762,7 @@ void runStreamingTests (const juce::File& libraryRoot, bool quick)
         testLoaderDecisions (lib);
         testExactness (lib, quick);
         testRealtimeUnderrun (lib);
+        testRealtimeLargeBlocks (lib);
         testExhaustionAndLifecycle (lib, quick);
     }
     testDamagedFiles (tmp, names);

@@ -78,7 +78,8 @@ public:
     // version are never overwritten or renamed (Save As only).
     juce::String saveNew (PresetData);
     juce::String overwrite (const juce::String& userKey, PresetData);
-    bool rename (const juce::String& userKey, const juce::String& newName);
+    // 'newKey' (optional) receives the key of the renamed preset (a new one when its file had no id of its own).
+    bool rename (const juce::String& userKey, const juce::String& newName, juce::String* newKey = nullptr);
     bool remove (const juce::String& userKey);          // deletes the user preset file (moved to the trash)
     juce::String importFile (const juce::File& skpreset); // copies a preset file into the user folder, returns key
 
@@ -91,6 +92,14 @@ public:
     // Key of the library or user preset stored in this file (empty if none). A user preset whose file had no usable
     // id gets a new UUID (so a new key) the first time it is overwritten or renamed: this finds it again.
     juce::String keyForFile (const juce::File&) const;
+
+    // User preset keys can move from one file to another: a file that shared its id with a copy gets a new UUID when
+    // it is rewritten, and the copy then takes the plain key; a deleted original hands its key to its copy. Every
+    // rescan that moves keys logs the moves (old key -> new key, "" when the file is gone) under a new generation.
+    // Whoever holds a key (each processor's current preset) follows its FILE with followKey().
+    juce::uint64 keyGeneration() const noexcept { return generation; }
+    // What 'key' became after the moves logged since 'sinceGeneration' ("" = its file is gone).
+    juce::String followKey (const juce::String& key, juce::uint64 sinceGeneration) const;
 
     // Tests: delete removed presets directly; true (default) moves them to the trash, as the user expects.
     void setMoveToTrash (bool shouldMove) noexcept { moveToTrash = shouldMove; }
@@ -117,6 +126,9 @@ private:
     std::map<juce::String, juce::String> userFileIds;     // user key -> id stored in its file ("" when none)
     juce::StringArray libraryProblems, userProblems, problemList;
     juce::String error;
+    struct KeyMove { juce::uint64 generation; juce::String from, to; };
+    std::vector<KeyMove> keyMoves;                        // oldest first, bounded
+    juce::uint64 generation = 0;
     bool userScanned = false;
     bool moveToTrash = true;
 };

@@ -39,6 +39,7 @@ public:
     bool isLibraryPageShown() const noexcept { return libraryPage.isVisible(); }
     void refreshNow();   // what the change messages and the timer do, at once
     void saveAs();       // Save > Save As... (name and tags dialog)
+    void stepPreset (int delta);   // previous / next buttons
 
 private:
     // Everything is laid out in the 1440 x 810 design space, then scaled as a whole (sharp: vector drawing).
@@ -58,8 +59,7 @@ private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void refreshInstrumentInfo();
     void refreshPresetInfo();
-    void loadPreset (const juce::String& key);
-    void stepPreset (int delta);
+    void loadPreset (const juce::String& key, bool addToRecents = true);
     void showSaveMenu();
     void editTags();
     void importPresetFile();

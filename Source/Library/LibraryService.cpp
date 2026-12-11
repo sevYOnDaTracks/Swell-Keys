@@ -170,21 +170,54 @@ void LibraryService::setManualRoot (const juce::String& instrumentId, const juce
     rescan();
 }
 
+LibraryService::FileStamp LibraryService::FileStamp::of (const juce::File& f)
+{
+    if (! f.existsAsFile()) return {};
+    return { f.getSize(), f.getLastModificationTime().toMilliseconds() };
+}
+
 LibraryIndex& LibraryService::indexFor (const juce::String& label)
 {
     auto it = indexes.find (label);
     if (it == indexes.end())
     {
+        const auto file = paths::indexCacheFile (label);
         it = indexes.emplace (label, LibraryIndex()).first;
-        it->second.load (paths::indexCacheFile (label));   // missing / other format: starts empty
+        indexStamps[label] = FileStamp::of (file);
+        it->second.load (file);   // missing / other format: starts empty
     }
+    else
+        mergeIfChangedOnDisk (label, it->second);
     return it->second;
+}
+
+void LibraryService::mergeIfChangedOnDisk (const juce::String& label, LibraryIndex& idx)
+{
+    // Several processes share the index files: re-read before use or write, never write a stale copy over another
+    // process's work (its 'Forget missing', its manual roots, its analyses).
+    const auto file = paths::indexCacheFile (label);
+    const auto stamp = FileStamp::of (file);
+    auto& known = indexStamps[label];
+    if (stamp == known || stamp.size < 0) return;   // unchanged, or deleted (library removed elsewhere: next scan)
+    LibraryIndex newer;
+    if (newer.load (file)) idx.mergeNewerFile (std::move (newer));
+    known = stamp;
+}
+
+void LibraryService::saveIndex (const juce::String& label, LibraryIndex& idx)
+{
+    const auto file = paths::indexCacheFile (label);
+    if (idx.save (file)) indexStamps[label] = FileStamp::of (file);
 }
 
 void LibraryService::saveDirtyIndexes()
 {
     for (auto& [label, idx] : indexes)
-        if (idx.isDirty()) idx.save (paths::indexCacheFile (label));
+    {
+        if (! idx.isDirty()) continue;
+        mergeIfChangedOnDisk (label, idx);
+        if (idx.isDirty()) saveIndex (label, idx);
+    }
 }
 
 void LibraryService::registerClient (std::shared_ptr<Client> c)
@@ -249,10 +282,15 @@ void LibraryService::doScan()
             if (! inSettings (label))   // not re-imported in the meantime
             {
                 indexes.erase (label);
+                indexStamps.erase (label);
                 paths::indexCacheFile (label).deleteFile();
             }
         for (auto it = indexes.begin(); it != indexes.end();)   // removed by another instance
-            it = inSettings (it->first) ? std::next (it) : indexes.erase (it);
+        {
+            if (inSettings (it->first)) { ++it; continue; }
+            indexStamps.erase (it->first);
+            it = indexes.erase (it);
+        }
 
         std::vector<LibraryScanner::Root> roots;
         for (auto& r : settings)
@@ -270,9 +308,11 @@ void LibraryService::doScan()
             for (size_t i = 0; i < m.roots.size(); ++i)
                 if (m.roots[i].available)
                 {
-                    auto& idx = indexFor (m.roots[i].label);
+                    // Merged with the file just before the scan (indexFor above): not re-read now, or a write by
+                    // another process during the scan would undo this scan's own 'Forget missing'.
+                    auto& idx = indexes[m.roots[i].label];
                     idx.setFrom (m, (int) i);
-                    idx.save (paths::indexCacheFile (m.roots[i].label));
+                    saveIndex (m.roots[i].label, idx);
                 }
     }
     {

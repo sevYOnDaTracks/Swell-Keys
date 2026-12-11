@@ -389,25 +389,7 @@ void BrowserPanel::showContextMenu (const Entry& e)
         {
             dialogs::askForText (host, "Rename Preset", {}, { { "Name", e.name } }, "Rename", [safe, key = e.key] (const juce::StringArray& v)
             {
-                auto* bb = safe.getComponent();
-                if (bb == nullptr) return;
-                auto& mgr = bb->presets;
-                const auto name = v[0].trim();
-                const auto* before = mgr.find (key);
-                if (name.isEmpty() || before == nullptr || name == before->name) return;
-                std::set<juce::String> userKeys;
-                for (auto& p : mgr.all()) if (p.source == PresetSource::user) userKeys.insert (p.key);
-                if (! mgr.rename (key, name))
-                {
-                    dialogs::inform (dialogs::hostFor (*bb), "Rename Preset", mgr.lastError());
-                    return;
-                }
-                // Same key, unless the file had no id of its own: then it is the user preset that was not there before.
-                juce::String newKey = mgr.find (key) != nullptr ? key : juce::String();
-                if (newKey.isEmpty())
-                    for (auto& p : mgr.all())
-                        if (p.source == PresetSource::user && p.name == name && userKeys.count (p.key) == 0) { newKey = p.key; break; }
-                if (bb->onRenamed && newKey.isNotEmpty()) bb->onRenamed (key, newKey, name);
+                if (auto* bb = safe.getComponent()) bb->renamePreset (key, v[0]);
             });
         }
         else if (r == 5)
@@ -421,6 +403,35 @@ void BrowserPanel::showContextMenu (const Entry& e)
         }
         else if (r == 6) e.file.revealToUser();
     });
+}
+
+bool BrowserPanel::renamePreset (const juce::String& key, const juce::String& newName)
+{
+    const auto name = newName.trim();
+    const auto* before = presets.find (key);
+    if (name.isEmpty() || before == nullptr || name == before->name) return false;
+    // The preset manager says which key the renamed file has: a file sharing its id with a copy gets a new one, and
+    // the copy may then take the old key, so the old key can still exist and be another preset.
+    juce::String newKey;
+    if (! presets.rename (key, name, &newKey))
+    {
+        dialogs::inform (dialogs::hostFor (*this), "Rename Preset", presets.lastError());
+        return false;
+    }
+    if (onRenamed && newKey.isNotEmpty()) onRenamed (key, newKey, name);
+    return true;
+}
+
+juce::String BrowserPanel::emptyMessage() const
+{
+    if (! rows.empty()) return {};
+    const bool filtered = search.getText().trim().isNotEmpty() || category.isNotEmpty() || ! tagFilter.isEmpty();
+    if (filtered) return "No preset matches the search or the filters.";
+    if (view == PresetManager::View::favourites) return "No favourites yet.\nClick the star of a preset to add it.";
+    if (view == PresetManager::View::recent) return "No preset loaded yet.";
+    if (view == PresetManager::View::user) return "No user presets yet.\nUse Save > Save As... in the top bar.";
+    if (isLibraryScanning && isLibraryScanning()) return "Scanning the library...";
+    return "No instrument found.\nOpen Library & Settings (gear button) to relocate or import a library.";
 }
 
 //==============================================================================
@@ -439,13 +450,7 @@ void BrowserPanel::paint (juce::Graphics& g)
 
     if (rows.empty())
     {
-        juce::String msg;
-        const bool filtered = search.getText().trim().isNotEmpty() || category.isNotEmpty() || ! tagFilter.isEmpty();
-        if (filtered) msg = "No preset matches the search or the filters.";
-        else if (view == PresetManager::View::favourites) msg = "No favourites yet.\nClick the star of a preset to add it.";
-        else if (view == PresetManager::View::recent) msg = "No preset loaded yet.";
-        else if (view == PresetManager::View::user) msg = "No user presets yet.\nUse Save > Save As... in the top bar.";
-        else msg = "No instrument found.\nOpen Library & Settings (gear button) to relocate or import a library.";
+        const auto msg = emptyMessage();
         g.setFont (uiFont (14.0f));
         g.drawFittedText (msg, list.getBounds().reduced (16).withHeight (80), juce::Justification::centred, 4);
     }

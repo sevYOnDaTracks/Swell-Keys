@@ -4,6 +4,8 @@
 
 // Asynchronous dialogs shown inside the plug-in window (an AlertWindow added as a child of 'host', modal through
 // enterModalState): a plug-in must never run a modal loop, the host keeps running while a dialog is open.
+// They block their own editor only: the other windows of the process (other Swell Keys editors) keep their mouse
+// and keyboard.
 namespace swellkeys::ui::dialogs
 {
 struct Field { juce::String label, initialText; };

@@ -19,13 +19,17 @@ public:
     static constexpr int formatVersion = 1;
 
     bool load (const juce::File& file);              // false if missing, unreadable or from another format version
-    bool save (const juce::File& file) const;
+    bool save (const juce::File& file);
     void setFrom (const LibraryModel&);              // main library (roots[0]); keeps manual roots already known
     // Takes the samples of model.roots[rootIndex]. Same folder as before: samples that disappeared from the disk
     // are kept, flagged missing (files present but unreadable are not). Another folder: missing flags are dropped.
     void setFrom (const LibraryModel&, int rootIndex);
     void updateAnalysis (const juce::String& relativePath, const SampleAnalysis&);
     void setManualRoot (const juce::String& relativePath, int midiNote);   // -1 removes the correction
+    // The index file was written by another process (another host, the standalone app) since this copy was loaded
+    // or saved: 'newer' (that file) becomes the base, so its rescans, 'Forget missing' and manual roots are kept;
+    // what this process changed and has not saved yet (manual roots, analyses of unchanged files) goes on top.
+    void mergeNewerFile (LibraryIndex&& newer);
 
     const SampleEntry* findSample (const juce::String& relativePath) const;
     juce::StringArray knownPaths() const;            // every sample of the index (missing ones included), sorted
@@ -46,6 +50,7 @@ private:
     std::map<juce::String, SampleEntry> samples;
     std::map<juce::String, int> manualRoots;
     std::set<juce::String> missing;
+    std::map<juce::String, int> unsavedManualRoots;   // corrections made here since the last load / save (-1: removed)
     mutable bool dirty = false;
 };
 }

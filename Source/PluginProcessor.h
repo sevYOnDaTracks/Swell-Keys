@@ -63,6 +63,10 @@ public:
     juce::String getPresetError() const;    // why the last loadPreset / saveUserPreset failed
     // A user preset was renamed in the browser: the current preset follows when it is that one.
     void presetRenamed (const juce::String& oldKey, const juce::String& newKey, const juce::String& newName);
+    // Re-resolves the current preset against the preset manager: follows its file when user preset keys moved
+    // (PresetManager::followKey; a deleted preset leaves no key, so Save becomes Save As) and takes its current
+    // name (renamed elsewhere). Called on every preset manager change; message thread.
+    void refreshCurrentPreset();
 
     // ---- Streaming statistics (any thread) ----
     const swellkeys::DiskStreamer& getStreamer() const noexcept { return voices.getStreamer(); }
@@ -129,6 +133,7 @@ private:
     std::atomic<int> activeVoices { 0 }, currentBlock { 0 };
     std::atomic<float> peakL { 0 }, peakR { 0 }, bendDisplay { 0 };
     std::atomic<double> currentRate { 0 };
+    std::atomic<double> releaseTriggerTail { 0 };   // longest release-trigger sample of the delivered instrument (s)
     std::atomic<bool> sustainDown { false };
 
     mutable juce::CriticalSection uiLock;
@@ -136,6 +141,11 @@ private:
     juce::String presetKey, presetName, presetError;
     ParamValues presetValues;          // what the current preset applied (isPresetModified / resetPreset)
     bool presetNameFromId = false;     // migrated v1 state restored before the scan: the name is the id for now
+    // PresetManager::keyGeneration() when presetKey was last resolved (unknown after a restore: the file is used).
+    static constexpr juce::uint64 kUnknownGeneration = ~(juce::uint64) 0;
+    juce::uint64 presetKeyGeneration = kUnknownGeneration;
+    juce::String presetFilePath;       // file of the current library / user preset (saved in the state)
+    std::atomic<bool> stateRestored { false };   // a project / host state was restored: no first-run default
     swellkeys::Instrument::Ptr loadedForDisplay;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SwellKeysProcessor)

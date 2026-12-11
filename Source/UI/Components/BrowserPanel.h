@@ -26,6 +26,14 @@ public:
 
     std::function<void (const juce::String& key)> onLoad;
     std::function<void (const juce::String& oldKey, const juce::String& newKey, const juce::String& newName)> onRenamed;
+    // True while the library has not finished a scan (the list is empty because it is not known yet).
+    std::function<bool()> isLibraryScanning;
+
+    // Rename... of the context menu (after its dialog): renames the user preset, then onRenamed with its new key.
+    // False (error already shown) when the preset manager refuses.
+    bool renamePreset (const juce::String& key, const juce::String& newName);
+    // What the empty list says (empty string when the list has rows).
+    juce::String emptyMessage() const;
 
     // Filter state (also used by the tests and the screenshot tool).
     void setView (PresetManager::View);

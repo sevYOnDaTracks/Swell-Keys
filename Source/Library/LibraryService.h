@@ -117,6 +117,17 @@ private:
     mutable juce::CriticalSection modelLock, clientsLock, cacheLock, indexLock, stateLock;
     std::shared_ptr<const LibraryModel> current;
     std::map<juce::String, LibraryIndex> indexes;      // by library label ("" = main)
+    // Size and date of each index file when this process last read or wrote it: a different stamp means another
+    // process (host, standalone app) wrote it since, and it is merged in before this copy is used or saved.
+    struct FileStamp
+    {
+        juce::int64 size = -1, modTime = 0;
+        bool operator== (const FileStamp& o) const { return size == o.size && modTime == o.modTime; }
+        static FileStamp of (const juce::File&);
+    };
+    std::map<juce::String, FileStamp> indexStamps;
+    void mergeIfChangedOnDisk (const juce::String& label, LibraryIndex&);   // with indexLock held
+    void saveIndex (const juce::String& label, LibraryIndex&);              // with indexLock held
     juce::StringArray removedLabels;                   // removed libraries whose index file must go (stateLock)
     DisplayNames names;
     std::vector<std::shared_ptr<Client>> clients;

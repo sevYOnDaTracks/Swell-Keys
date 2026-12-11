@@ -908,6 +908,300 @@ static void exerciseEditor (SwellKeysProcessor& p, const juce::String& what)
     check (true, "editor destroyed without crash (" + what + ")");
 }
 
+//==============================================================================
+// Regressions from the phase 3 review: presets and state in the processor (synthetic library, 'p' has a preset).
+static void testPresetRegressions (SwellKeysProcessor& p, const juce::String& idB, const juce::String& idC)
+{
+    auto& pm = p.getPresets();
+    auto m = p.getLibrary().model();
+
+    section ("Regressions: a copied preset file (shared id) never takes the place of the current preset");
+    {
+        PresetData d;
+        d.name = "Warm";
+        d.instrumentId = idB;
+        d.parameters = { { params::id::attack, 0.7f } };
+        const auto warmKey = pm.saveNew (d);
+        const auto warmFile = pm.find (warmKey)->file;
+        juce::Thread::sleep (20);
+        const auto copyFile = warmFile.getSiblingFile ("Warm copy.skpreset");
+        copyFile.replaceWithText (warmFile.loadFileAsString());   // a copy made in the Finder: same id, newer file
+        pm.rescanUserPresets();
+        const auto copyKey = pm.keyForFile (copyFile);
+        check (copyKey.isNotEmpty() && copyKey != warmKey && pm.keyForFile (warmFile) == warmKey, "the copy has its own (suffixed) key", copyKey);
+
+        p.loadPreset (warmKey);
+        SwellKeysProcessor other;   // a second instance of the plug-in with the same preset loaded
+        other.loadPreset (warmKey, false);
+        ui::BrowserPanel browser (pm);
+        juce::String renamedTo;
+        browser.onRenamed = [&] (const juce::String& o, const juce::String& n, const juce::String& name)   // as the editor does
+        {
+            renamedTo = n;
+            p.presetRenamed (o, n, name);
+        };
+        check (browser.renamePreset (warmKey, "Warm Pad"), "rename from the browser", pm.lastError());
+        const auto padFile = warmFile.getSiblingFile ("Warm Pad.skpreset");
+        const auto padKey = pm.keyForFile (padFile);
+        check (padFile.existsAsFile() && padKey.isNotEmpty() && renamedTo == padKey && pm.find (warmKey) != nullptr && pm.find (warmKey)->file == copyFile,
+               "the renamed original gets a new id, its copy takes the old key; the browser reports the renamed file's key", renamedTo);
+        check (p.getCurrentPresetKey() == padKey && p.getCurrentPresetName() == "Warm Pad",
+               "the current preset follows the renamed file, not its old key", p.getCurrentPresetKey());
+        pumpMessages (50);   // the preset manager's change message
+        check (other.getCurrentPresetKey() == padKey && other.getCurrentPresetName() == "Warm Pad", "another instance holding it follows the file too",
+               other.getCurrentPresetKey());
+        const auto copyText = copyFile.loadFileAsString();
+        setReal (p, params::id::attack, 2.5f);
+        const auto saved = p.saveUserPreset (p.getCurrentPresetName(), {}, false);
+        PresetData back;
+        juce::String err;
+        check (saved == padKey && pm.load (padKey, back, err) && std::abs (back.parameters[params::id::attack] - 2.5f) < 1e-3f
+               && copyFile.existsAsFile() && copyFile.loadFileAsString() == copyText,
+               "Save overwrites the renamed preset; the copy is untouched", saved);
+
+        // Deleting the original while it is loaded: its copy inherits the key.
+        PresetData deep;
+        deep.name = "Deep";
+        deep.instrumentId = idB;
+        const auto deepKey = pm.saveNew (deep);
+        const auto deepFile = pm.find (deepKey)->file;
+        juce::Thread::sleep (20);
+        const auto deepCopy = deepFile.getSiblingFile ("Deep copy.skpreset");
+        deepCopy.replaceWithText (deepFile.loadFileAsString());
+        pm.rescanUserPresets();
+        p.loadPreset (deepKey);
+        other.loadPreset (deepKey, false);
+        check (pm.remove (deepKey) && pm.find (deepKey) != nullptr && pm.find (deepKey)->file == deepCopy, "deleting the original hands its key to the copy");
+        pumpMessages (50);
+        check (p.getCurrentPresetKey().isEmpty() && other.getCurrentPresetKey().isEmpty(), "no instance points at the deleted preset any more",
+               p.getCurrentPresetKey());
+        const auto deepCopyText = deepCopy.loadFileAsString();
+        const auto savedAfterDelete = p.saveUserPreset (p.getCurrentPresetName(), {}, false);
+        check (savedAfterDelete.isNotEmpty() && savedAfterDelete != deepKey && deepCopy.loadFileAsString() == deepCopyText,
+               "Save then writes a new preset; the copy is untouched", savedAfterDelete);
+
+        // A project saved with the original, which was then rewritten elsewhere (new id, same file): the file wins.
+        PresetData song;
+        song.name = "Song";
+        song.instrumentId = idB;
+        const auto songKey = pm.saveNew (song);
+        const auto songFile = pm.find (songKey)->file;
+        juce::Thread::sleep (20);
+        const auto songCopy = songFile.getSiblingFile ("Song copy.skpreset");
+        songCopy.replaceWithText (songFile.loadFileAsString());
+        pm.rescanUserPresets();
+        p.loadPreset (songKey);
+        juce::MemoryBlock project;
+        p.getStateInformation (project);
+        PresetData rewrite;
+        pm.load (songKey, rewrite, err);
+        const auto newSongKey = pm.overwrite (songKey, rewrite);   // e.g. Save in another host
+        check (newSongKey.isNotEmpty() && newSongKey != songKey && pm.find (songKey)->file == songCopy, "rewriting the original moves its key to the copy");
+        SwellKeysProcessor reopened;
+        reopened.setStateInformation (project.getData(), (int) project.getSize());
+        reopened.refreshCurrentPreset();
+        check (reopened.getCurrentPresetKey() == newSongKey, "a reopened project follows the preset's file", reopened.getCurrentPresetKey());
+    }
+
+    section ("Regressions: a preset renamed elsewhere keeps its new name on Save");
+    {
+        PresetData d;
+        d.name = "Plain";
+        d.instrumentId = idB;
+        const auto plainKey = pm.saveNew (d);
+        p.loadPreset (plainKey);
+        juce::MemoryBlock project;
+        p.getStateInformation (project);   // saved with the name "Plain"
+        check (pm.rename (plainKey, "Plain Renamed") && pm.find (plainKey) != nullptr, "renamed by another instance (same key: the file has its own id)");
+        pumpMessages (50);
+        check (p.getCurrentPresetName() == "Plain Renamed", "the new name is shown", p.getCurrentPresetName());
+        check (p.saveUserPreset (p.getCurrentPresetName(), {}, false) == plainKey && pm.find (plainKey)->name == "Plain Renamed"
+               && pm.find (plainKey)->file.getFileName() == "Plain Renamed.skpreset", "Save keeps the new name and file", pm.find (plainKey)->file.getFileName());
+        SwellKeysProcessor reopened;
+        reopened.setStateInformation (project.getData(), (int) project.getSize());
+        pumpMessages (100);
+        check (reopened.getCurrentPresetKey() == plainKey && reopened.getCurrentPresetName() == "Plain Renamed",
+               "a project saved before the rename shows the new name", reopened.getCurrentPresetName());
+        check (reopened.saveUserPreset (reopened.getCurrentPresetName(), {}, false) == plainKey
+               && pm.find (plainKey)->file.getFileName() == "Plain Renamed.skpreset", "and its Save does not rename the file back");
+    }
+
+    section ("Regressions: a restored state without instrument");
+    {
+        setReal (p, params::id::masterVolume, -12.0f);
+        setReal (p, params::id::attack, 1.0f);
+        auto tree = p.apvts.copyState();
+        tree.setProperty ("stateFormatVersion", SwellKeysProcessor::kStateFormatVersion, nullptr);
+        tree.setProperty ("instrumentId", "", nullptr);
+        tree.setProperty ("presetKey", "", nullptr);
+        tree.setProperty ("presetName", "", nullptr);
+        tree.setProperty ("presetSnapshot", "{}", nullptr);
+        const auto mb = stateWith (tree);
+        {
+            SwellKeysProcessor fresh;   // the library is scanned: the constructor schedules the first-run default
+            fresh.setStateInformation (mb.getData(), (int) mb.getSize());
+            pumpMessages (300);
+            check (std::abs (realValue (fresh, params::id::attack) - 1.0f) < 1e-3f && std::abs (realValue (fresh, params::id::masterVolume) + 12.0f) < 1e-3f
+                   && fresh.getCurrentPresetKey().isEmpty() && fresh.getSelectedInstrumentId().isEmpty(),
+                   "its parameters are kept: no first-run default preset over a restored project",
+                   fresh.getCurrentPresetKey() + ", attack " + juce::String (realValue (fresh, params::id::attack)));
+        }
+        p.setPlayConfigDetails (0, 2, 48000, 256);
+        p.prepareToPlay (48000, 256);
+        check (p.loadPreset (pm.find ("inst:" + idB) != nullptr ? "inst:" + idB : juce::String()) && loadInto (p, idB, 48000, 256), "an instrument is playing");
+        p.setStateInformation (mb.getData(), (int) mb.getSize());
+        auto out = renderProcessor (p, { { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100) } }, 9600, 256);
+        juce::MemoryBlock again;
+        p.getStateInformation (again);
+        auto xml = juce::AudioProcessor::getXmlFromBinary (again.getData(), (int) again.getSize());
+        check (p.getSelectedInstrumentId().isEmpty() && p.getLoadedInstrumentId().isEmpty() && peakOf (out) == 0.0f
+               && xml != nullptr && xml->getStringAttribute ("instrumentId").isEmpty(),
+               "restored into a running instance: the previous instrument stops, the state saves no instrument",
+               p.getSelectedInstrumentId() + " / peak " + juce::String (peakOf (out), 3));
+        renderProcessor (p, { { 0, juce::MidiMessage::allSoundOff (1) } }, 2400, 256);
+    }
+
+    section ("Regressions: a migrated state saved again before the first scan");
+    {
+        auto tree = p.apvts.copyState();
+        tree.setProperty ("stateFormatVersion", 2, nullptr);
+        tree.setProperty ("instrumentId", idC, nullptr);
+        tree.setProperty ("presetKey", "inst:" + idC, nullptr);
+        tree.setProperty ("presetName", idC, nullptr);   // the raw id: what a v1 state restored before the scan saved
+        tree.setProperty ("presetSnapshot", "{}", nullptr);
+        const auto mb = stateWith (tree);
+        SwellKeysProcessor q;
+        q.setStateInformation (mb.getData(), (int) mb.getSize());
+        check (m->find (idC) != nullptr && m->find (idC)->displayName != idC && q.getCurrentPresetName() == m->find (idC)->displayName,
+               "the instrument's display name replaces the raw id", q.getCurrentPresetName());
+    }
+}
+
+// Next / Previous in the Recent view must walk the list, not reorder it at each step.
+static void testRecentStepping (SwellKeysProcessor& p)
+{
+    section ("Regressions: Next in the Recent view walks the whole list");
+    auto& pm = p.getPresets();
+    juce::StringArray keys;
+    for (auto& info : pm.all())
+        if (info.instrumentAvailable && keys.size() < 4) keys.add (info.key);
+    for (int i = keys.size(); --i >= 0;) p.loadPreset (keys[i]);   // the recents start with keys[0], keys[1]...
+    const auto recentsBefore = pm.recents();
+    std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+    auto* se = dynamic_cast<SwellKeysEditor*> (ed.get());
+    check (se != nullptr && keys.size() == 4 && recentsBefore.size() >= 4 && recentsBefore[0] == keys[0], "four presets loaded, most recent first");
+    if (se == nullptr || keys.size() < 4) return;
+    se->getBrowser().setView (PresetManager::View::recent);
+    juce::StringArray visited;
+    for (int i = 0; i < 3; ++i) { se->stepPreset (1); visited.add (p.getCurrentPresetKey()); }
+    check (visited == juce::StringArray { keys[1], keys[2], keys[3] } && pm.recents() == recentsBefore,
+           "Next goes down the Recent list without reordering it", visited.joinIntoString (", "));
+    se->stepPreset (-1);
+    check (p.getCurrentPresetKey() == keys[2] && pm.recents() == recentsBefore, "Previous goes back up");
+    check (se->getBrowser().isLibraryScanning != nullptr && ! se->getBrowser().isLibraryScanning(),
+           "the editor tells its browser about the library scan (finished here)");
+    se->getBrowser().setView (PresetManager::View::library);
+    se->stepPreset (1);
+    check (pm.recents()[0] == p.getCurrentPresetKey(), "outside the Recent view, a preset reached by Next is added to the recents");
+    p.editorBeingDeleted (ed.get());
+}
+
+// A dialog of one editor must not freeze the other Swell Keys editors of the process (JUCE's modal stack is global).
+static void testDialogsAcrossEditors()
+{
+    section ("Regressions: a dialog blocks its own editor only");
+    SwellKeysProcessor pa, pb;
+    std::unique_ptr<juce::AudioProcessorEditor> ea (pa.createEditor()), eb (pb.createEditor());
+    auto* sa = dynamic_cast<SwellKeysEditor*> (ea.get());
+    auto* sb = dynamic_cast<SwellKeysEditor*> (eb.get());
+    check (sa != nullptr && sb != nullptr, "two editors open");
+    if (sa == nullptr || sb == nullptr) return;
+    bool confirmed = false;
+    ui::dialogs::confirm (*sa, "Delete Preset", "Move it to the Trash?", "Delete", [&] { confirmed = true; });
+    check (juce::Component::getNumCurrentlyModalComponents() == 1 && sa->getBrowser().isCurrentlyBlockedByAnotherModalComponent()
+           && ! sb->getBrowser().isCurrentlyBlockedByAnotherModalComponent() && ! sb->isCurrentlyBlockedByAnotherModalComponent(),
+           "a dialog in editor A blocks A, not editor B (its clicks and key presses stay its own)");
+    juce::AlertWindow* dialogA = nullptr;
+    for (auto* c : sa->getChildren()) if (auto* a = dynamic_cast<juce::AlertWindow*> (c)) dialogA = a;
+    ui::dialogs::inform (*sb, "Information", "Something");
+    bool dialogAUsable = dialogA != nullptr;
+    if (dialogA != nullptr)
+        for (auto* c : dialogA->getChildren())
+            if (auto* b = dynamic_cast<juce::Button*> (c)) dialogAUsable &= ! b->isCurrentlyBlockedByAnotherModalComponent();
+    check (juce::Component::getNumCurrentlyModalComponents() == 2 && sa->getBrowser().isCurrentlyBlockedByAnotherModalComponent()
+           && sb->getBrowser().isCurrentlyBlockedByAnotherModalComponent() && dialogAUsable,
+           "a dialog in each editor: each editor is blocked by its own, A's dialog stays usable under B's");
+    ui::dialogs::closeAll (*sb);
+    ui::dialogs::closeAll (*sa);
+    pumpMessages (50);
+    check (juce::Component::getNumCurrentlyModalComponents() == 0 && ! confirmed && ! sb->getBrowser().isCurrentlyBlockedByAnotherModalComponent(),
+           "closed without running the action");
+    pa.editorBeingDeleted (ea.get());
+    pb.editorBeingDeleted (eb.get());
+}
+
+// The browser must not tell the user to relocate a library that is only being scanned.
+static void testBrowserScanningMessage()
+{
+    section ("Regressions: the empty browser while the library is scanned");
+    auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("swellkeys-empty-browser");
+    folder.deleteRecursively();
+    PresetManager pm;
+    pm.userData().setFile (folder.getChildFile ("UserData.json"));
+    pm.setUserPresetFolderOverride (folder.getChildFile ("User Presets"));
+    pm.setLibraryModel (std::make_shared<LibraryModel>());   // what LibraryService serves before its first scan
+    ui::BrowserPanel b (pm);
+    bool scanning = true;
+    b.isLibraryScanning = [&] { return scanning; };
+    b.refresh();
+    check (b.getResultCount() == 0 && b.emptyMessage().startsWith ("Scanning the library"), "while scanning: \"Scanning the library...\"", b.emptyMessage());
+    scanning = false;
+    check (b.emptyMessage().startsWith ("No instrument found") && b.emptyMessage().contains ("relocate or import"),
+           "after a scan that found nothing: the relocate / import advice", b.emptyMessage());
+    folder.deleteRecursively();
+}
+
+// getTailLengthSeconds: release-trigger samples play to their end after note-off, whatever the Release setting.
+static void testReleaseTriggerTail()
+{
+    section ("Regressions: the tail length covers release-trigger samples");
+    auto base = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("swellkeys-tail");
+    base.deleteRecursively();
+    auto lib = base.getChildFile ("Library");
+    const bool written = writeSineWav (lib.getChildFile ("Keys/Damper/Damper C5.wav"), 60, 1.0)
+                         && writeSineWav (lib.getChildFile ("Keys/Damper/Damper C5 rel.wav"), 60, 2.0)
+                         && writeSineWav (lib.getChildFile ("Keys/Plain/Plain C5.wav"), 60, 1.0);
+    check (written, "library written (one instrument with a 2 s release sample, one without)");
+    const auto savedSupport = paths::supportFolder();
+    paths::setSupportFolderOverride (base.getChildFile ("Support"));
+    paths::setLibraryRootOverride (lib);
+    {
+        SwellKeysProcessor p;
+        p.setPlayConfigDetails (0, 2, 48000, 256);
+        p.prepareToPlay (48000, 256);
+        waitFor ([&] { return p.getLibrary().hasScanned() && ! p.getLibrary().isScanning(); }, 30000);
+        const double release = realValue (p, params::id::release);
+        check (loadInto (p, "Keys/Plain", 48000, 256) && std::abs (p.getTailLengthSeconds() - (release + 0.05)) < 1e-6,
+               "no release samples: Release + 50 ms", juce::String (p.getTailLengthSeconds(), 3));
+        const bool loaded = loadInto (p, "Keys/Damper", 48000, 256);
+        const auto inst = p.getLoadedInstrument();
+        const double longest = inst != nullptr ? inst->longestReleaseTriggerSeconds() : 0.0;
+        // What a bounce has to keep after the last note-off: measured.
+        auto out = renderProcessor (p, { { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 110) }, { 4800, juce::MidiMessage::noteOff (1, 60) } },
+                                    48000 * 4, 256);
+        size_t last = 0;
+        for (size_t i = 0; i < out.size(); ++i) if (std::abs (out[i]) > 1.0e-5f) last = i;
+        const double soundAfterOff = (double) ((int) last - 4800) / 48000.0;
+        check (loaded && longest >= 1.95 && soundAfterOff > 1.5 && p.getTailLengthSeconds() >= soundAfterOff && p.getTailLengthSeconds() >= longest,
+               "release-trigger instrument: the tail covers the release sample",
+               "tail " + juce::String (p.getTailLengthSeconds(), 2) + " s, sound " + juce::String (soundAfterOff, 2) + " s after note-off, longest "
+                   + juce::String (longest, 2) + " s (Release " + juce::String (release, 2) + " s)");
+    }
+    paths::setSupportFolderOverride (savedSupport);
+    paths::setLibraryRootOverride ({});
+    base.deleteRecursively();
+}
+
 static void testPresetsInProcessor()
 {
     section ("Presets in the processor (synthetic library)");
@@ -1124,6 +1418,10 @@ static void testPresetsInProcessor()
             reload();
         }
 
+        testPresetRegressions (p, idB, idC);
+        testRecentStepping (p);
+        p.loadPreset (mine);
+
         // Favourites + editor.
         pm.setFavourite (brightKey, true);
         pm.setFavourite (libKey, true);
@@ -1267,6 +1565,9 @@ int main (int argc, char* argv[])
         paths::setLibraryRootOverride ({});
     }
     testPresetsInProcessor();
+    testDialogsAcrossEditors();
+    testBrowserScanningMessage();
+    testReleaseTriggerTail();
     if (root.isDirectory())
     {
         paths::setLibraryRootOverride (root);

@@ -27,9 +27,15 @@ struct StreamSource : public juce::ReferenceCountedObject
 
 // One per process (use it through juce::SharedResourcePointer). Owns a fixed pool of channels and one reading thread.
 //
-// RAM: kNumChannels x 2 x kRingFrames floats = 256 x 2 x 32768 x 4 bytes = 64 MiB, allocated once, lazily, by
+// RAM: kNumChannels x 2 x kRingFrames floats = 256 x 2 x 65536 x 4 bytes = 128 MiB, allocated once, lazily, by
 // ensureReady() (called by the loader, off the audio thread) when the first instrument with streamed samples is
 // loaded. Nothing is allocated while no instrument streams.
+//
+// Ring size: in real time a host renders a whole block in a short burst, far faster than the disk thread can read,
+// so what one block reads must already be in the ring when the block starts. The voice gives frames back every few
+// hundred samples (consumedUpTo), but only the end of the previous block is guaranteed. A ring of 65536 frames lets
+// one block read up to about 32768 frames with a block of margin for the streamer: 8192-sample host buffers at
+// +24 semitones of a 48 kHz file (4x speed), or 4096-sample buffers at 8x speed (96 kHz file at +24).
 //
 // Channel state machine (one atomic per channel):
 //
@@ -53,7 +59,7 @@ class DiskStreamer : private juce::Thread
 {
 public:
     static constexpr int kNumChannels = 256;
-    static constexpr int kRingFrames = 32768;        // 170 ms at 4x speed (+24 semitones) of a 48 kHz file
+    static constexpr int kRingFrames = 65536;        // 340 ms at 4x speed (+24 semitones) of a 48 kHz file (see above)
     static constexpr int kTailFrames = 4;
     static constexpr int kReadChunk = 8192;          // frames read per visit of a channel
     static constexpr int kNonRealtimeWaitMs = 3000;  // offline render: longest wait for data before giving up

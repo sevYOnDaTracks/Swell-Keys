@@ -75,7 +75,7 @@ SampleAnalysis LibraryIndex::analysisFromVar (const juce::var& v)
 
 bool LibraryIndex::load (const juce::File& file)
 {
-    samples.clear(); manualRoots.clear(); missing.clear(); libraryRoot = juce::File();
+    samples.clear(); manualRoots.clear(); missing.clear(); unsavedManualRoots.clear(); libraryRoot = juce::File();
     const auto json = juce::JSON::parse (file);
     if (! json.isObject() || (int) json["formatVersion"] != formatVersion) return false;
     libraryRoot = juce::File (json["root"].toString());
@@ -99,7 +99,7 @@ bool LibraryIndex::load (const juce::File& file)
     return true;
 }
 
-bool LibraryIndex::save (const juce::File& file) const
+bool LibraryIndex::save (const juce::File& file)
 {
     auto* root = new juce::DynamicObject();
     root->setProperty ("formatVersion", formatVersion);
@@ -127,7 +127,7 @@ bool LibraryIndex::save (const juce::File& file) const
     if (! tmp.replaceWithText (juce::JSON::toString (juce::var (root), true))) return false;
     const bool ok = tmp.replaceFileIn (file);
     if (! ok) tmp.deleteFile();
-    if (ok) dirty = false;
+    if (ok) { dirty = false; unsavedManualRoots.clear(); }
     return ok;
 }
 
@@ -175,9 +175,36 @@ void LibraryIndex::updateAnalysis (const juce::String& path, const SampleAnalysi
 void LibraryIndex::setManualRoot (const juce::String& path, int note)
 {
     if (note < 0) manualRoots.erase (path); else manualRoots[path] = note;
+    unsavedManualRoots[path] = note < 0 ? -1 : note;
     auto it = samples.find (path);
     if (it != samples.end()) it->second.manualRoot = note;
     dirty = true;
+}
+
+void LibraryIndex::mergeNewerFile (LibraryIndex&& newer)
+{
+    bool changedHere = ! unsavedManualRoots.empty();
+    for (auto& [path, note] : unsavedManualRoots)
+    {
+        if (note < 0) newer.manualRoots.erase (path); else newer.manualRoots[path] = note;
+    }
+    for (auto& [path, s] : newer.samples)
+    {
+        auto mr = newer.manualRoots.find (path);
+        s.manualRoot = mr != newer.manualRoots.end() ? mr->second : -1;
+        auto mine = samples.find (path);
+        if (! s.analysis.done && mine != samples.end() && mine->second.analysis.done
+            && mine->second.fileSize == s.fileSize && mine->second.modTime == s.modTime)
+        {
+            s.analysis = mine->second.analysis;
+            changedHere = true;
+        }
+    }
+    libraryRoot = newer.libraryRoot;
+    samples.swap (newer.samples);
+    manualRoots.swap (newer.manualRoots);
+    missing.swap (newer.missing);
+    dirty = changedHere;   // unsaved changes stay unsaved
 }
 
 const SampleEntry* LibraryIndex::findSample (const juce::String& path) const

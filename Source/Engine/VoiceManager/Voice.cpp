@@ -159,6 +159,7 @@ void Voice::renderImpl (const T* l, const T* r, float scale, float* outL, float*
     const double loopLen = (double) (loopEnd - loopStart);
     const float gain = velocityGain * scale;
     constexpr juce::int64 ringMask = DiskStreamer::kRingFrames - 1;
+    constexpr int kConsumeInterval = 256;   // output samples between two read-position updates (power of two)
 
     auto hermiteAt = [] (float frac, float y0, float y1, float y2, float y3) noexcept
     {
@@ -195,6 +196,10 @@ void Voice::renderImpl (const T* l, const T* r, float scale, float* outL, float*
             // After the first wrap, the tap before the loop start is the end of the loop.
             if (wrapped && i0 < loopStart) i0 += len;
         }
+        // Inside a long block, give the frames already read back to the streamer as we go, so it can refill behind
+        // the voice: otherwise one block could never use more than one ring (large host buffers at high pitch).
+        if (streamed && (i & (kConsumeInterval - 1)) == kConsumeInterval - 1)
+            context->streamer->consumedUpTo (channel, juce::jmax (residentEnd, i0));
         float sl, sr;
         if (streamed && i3 >= residentEnd)
         {

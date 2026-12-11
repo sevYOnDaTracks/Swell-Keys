@@ -116,11 +116,33 @@ void PresetManager::rescanUserPresets()
     scanUserPresets();
 
     std::vector<std::pair<juce::String, juce::String>> moved;
+    std::set<juce::String> afterPaths;
     for (auto& p : userPresets)
     {
+        afterPaths.insert (pathKey (p.file));
         auto it = before.find (pathKey (p.file));
         if (it != before.end() && it->second != p.key)
             moved.emplace_back (it->second, p.key);
+    }
+    // Files gone since the last scan: their key is gone too, unless a file that was not there before now has it
+    // (the same preset renamed or moved in the Finder: same id, so the same key).
+    std::vector<std::pair<juce::String, juce::String>> gone;
+    for (auto& [path, key] : before)
+    {
+        if (afterPaths.count (path) > 0) continue;
+        const PresetInfo* owner = nullptr;
+        for (auto& p : userPresets) if (p.key == key) { owner = &p; break; }
+        if (owner == nullptr || before.count (pathKey (owner->file)) > 0)
+            gone.emplace_back (key, juce::String());
+    }
+    if (! moved.empty() || ! gone.empty())
+    {
+        ++generation;
+        for (auto* list : { &moved, &gone })
+            for (auto& [from, to] : *list) keyMoves.push_back ({ generation, from, to });
+        constexpr size_t kMaxLoggedMoves = 1000;
+        if (keyMoves.size() > kMaxLoggedMoves)
+            keyMoves.erase (keyMoves.begin(), keyMoves.begin() + (std::ptrdiff_t) (keyMoves.size() - kMaxLoggedMoves));
     }
     if (moved.size() == 1)
         data.renameKey (moved[0].first, moved[0].second);
@@ -133,6 +155,23 @@ void PresetManager::rescanUserPresets()
     }
     rebuild();
     sendChangeMessage();
+}
+
+juce::String PresetManager::followKey (const juce::String& key, juce::uint64 sinceGeneration) const
+{
+    // The moves of one generation happen at once (keys may swap): at most one step per generation.
+    auto k = key;
+    for (size_t i = 0; i < keyMoves.size() && k.isNotEmpty();)
+    {
+        const auto gen = keyMoves[i].generation;
+        size_t end = i;
+        while (end < keyMoves.size() && keyMoves[end].generation == gen) ++end;
+        if (gen > sinceGeneration)
+            for (size_t j = i; j < end; ++j)
+                if (keyMoves[j].from == k) { k = keyMoves[j].to; break; }
+        i = end;
+    }
+    return k;
 }
 
 PresetInfo PresetManager::infoFromFile (const PresetData& d, PresetSource source, const juce::String& key, const juce::File& file) const
@@ -158,12 +197,13 @@ void PresetManager::scanLibraryPresets()
 
     for (auto& pf : model->presetFiles)
     {
-        juce::String rootId;
+        juce::String rootId, idPrefix;
         juce::File file = pf.file;
         if (pf.rootIndex >= 0 && pf.rootIndex < (int) model->roots.size())
         {
             const auto& root = model->roots[(size_t) pf.rootIndex];
             rootId = root.label.isEmpty() ? juce::String() : "+" + root.label;
+            idPrefix = root.idPrefix();
             if (file == juce::File()) file = root.folder.getChildFile (pf.relativePath);
         }
         else if (pf.rootIndex != 0)
@@ -180,6 +220,11 @@ void PresetManager::scanLibraryPresets()
             libraryProblems.add (err.isNotEmpty() ? err : pf.relativePath);
             continue;
         }
+        // A preset shipped in an imported library names its instrument portably ("Keys/Wurli"): the pack's author
+        // cannot know the label given at import. Its own library comes first; otherwise the id is used as written.
+        if (idPrefix.isNotEmpty() && ! d.instrumentId.startsWithChar ('+'))
+            for (auto& folder : { d.instrumentFolder, d.instrumentId })
+                if (folder.isNotEmpty() && model->find (idPrefix + folder) != nullptr) { d.instrumentId = idPrefix + folder; break; }
         const auto key = kLibPrefix + rootId + "/" + pf.relativePath.replaceCharacter ('\\', '/');
         libraryPresets.push_back (infoFromFile (d, PresetSource::library, key, file));
     }
@@ -475,8 +520,14 @@ bool PresetManager::load (const juce::String& key, PresetData& out, juce::String
         err = "unknown preset: " + key;
         return false;
     }
-    if (p->source != PresetSource::instrument)
+    if (p->source == PresetSource::user)
         return presetio::read (p->file, out, err);
+    if (p->source == PresetSource::library)
+    {
+        if (! presetio::read (p->file, out, err)) return false;
+        out.instrumentId = p->instrumentId;   // resolved against the preset's own library (scanLibraryPresets)
+        return true;
+    }
 
     const auto* e = model != nullptr ? model->find (p->instrumentId) : nullptr;
     if (e == nullptr)
@@ -621,8 +672,9 @@ juce::String PresetManager::overwrite (const juce::String& userKey, PresetData d
     return storeUserPreset (info, std::move (d));
 }
 
-bool PresetManager::rename (const juce::String& userKey, const juce::String& newName)
+bool PresetManager::rename (const juce::String& userKey, const juce::String& newName, juce::String* newKey)
 {
+    if (newKey != nullptr) newKey->clear();
     error.clear();
     const auto* p = findUser (userKey);
     if (p == nullptr) { fail ("not a user preset: " + userKey); return false; }
@@ -632,7 +684,9 @@ bool PresetManager::rename (const juce::String& userKey, const juce::String& new
     juce::String err;
     if (! presetio::read (info.file, d, err)) { fail (err); return false; }
     d.name = newName.trim();
-    return storeUserPreset (info, std::move (d)).isNotEmpty();
+    const auto key = storeUserPreset (info, std::move (d));
+    if (newKey != nullptr) *newKey = key;
+    return key.isNotEmpty();
 }
 
 bool PresetManager::remove (const juce::String& userKey)

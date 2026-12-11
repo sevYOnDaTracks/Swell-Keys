@@ -3,6 +3,7 @@
 #include "../Streaming/DiskStreamer.h"
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <optional>
+#include <cmath>
 
 namespace swellkeys
 {
@@ -59,6 +60,22 @@ public:
         size_t b = 0;
         for (auto& s : samples) b += s.bytes();
         return b;
+    }
+    // Longest a release-trigger voice can sound, in seconds: such a voice plays its sample to the end (no envelope
+    // release), at the lowest pitch its zone allows (keys below the root slow it down). 0 without release zones.
+    double longestReleaseTriggerSeconds() const noexcept
+    {
+        double longest = 0.0;
+        for (auto& z : zones)
+        {
+            if (! z.isRelease || ! juce::isPositiveAndBelow (z.sampleIndex, (int) samples.size())) continue;
+            const auto& s = samples[(size_t) z.sampleIndex];
+            if (s.sampleRate <= 0) continue;
+            const double lowestSemis = (double) (juce::jlimit (0, 127, z.loKey) - z.rootNote) - (double) z.tuneCents * 0.01;
+            const double speed = std::exp2 (lowestSemis / 12.0);
+            longest = juce::jmax (longest, (double) (s.endFrame - s.startFrame) / (s.sampleRate * speed));
+        }
+        return longest;
     }
     int streamedSampleCount() const noexcept
     {

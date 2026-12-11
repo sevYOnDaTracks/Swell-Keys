@@ -23,6 +23,7 @@ SwellKeysProcessor::SwellKeysProcessor()
     client->deliver = [this] (Instrument::Ptr inst, const juce::String& id, const juce::String& error) { deliver (inst, id, error); };
     library->registerClient (client);
     library->addChangeListener (this);
+    presets->addChangeListener (this);   // user preset keys may move: the current preset follows its file
     // The default instrument is chosen later, on the message thread: a host restoring a project calls
     // setStateInformation right after construction, and that saved instrument must win.
     if (library->hasScanned()) triggerAsyncUpdate();
@@ -31,6 +32,7 @@ SwellKeysProcessor::SwellKeysProcessor()
 SwellKeysProcessor::~SwellKeysProcessor()
 {
     cancelPendingUpdate();
+    presets->removeChangeListener (this);
     library->removeChangeListener (this);
     {
         const juce::ScopedLock sl (client->lock);   // waits for a delivery in progress, then cuts the link
@@ -49,6 +51,7 @@ void SwellKeysProcessor::deliver (Instrument::Ptr inst, const juce::String& id, 
     // Service thread, under client->lock. A failed load publishes the "empty" marker: the audio thread then
     // stops playing the previous instrument (a missing instrument must give silence, not the old sound).
     if (inst != nullptr) inst->incReferenceCount();   // owned by 'pending', then by an audio slot
+    releaseTriggerTail = inst != nullptr ? inst->longestReleaseTriggerSeconds() : 0.0;
     if (auto* old = pending.exchange (inst != nullptr ? inst.get() : emptyMarker()); old != nullptr && old != emptyMarker())
         old->decReferenceCount();   // never reached the audio thread: safe to release here
     const juce::ScopedLock sl (uiLock);
@@ -63,7 +66,11 @@ void SwellKeysProcessor::syncPresetModel()
     if (presets->libraryModel() != m) presets->setLibraryModel (m);
 }
 
-void SwellKeysProcessor::changeListenerCallback (juce::ChangeBroadcaster*) { handleAsyncUpdate(); }
+void SwellKeysProcessor::changeListenerCallback (juce::ChangeBroadcaster* source)
+{
+    if (source == &presets.getObject()) refreshCurrentPreset();
+    else handleAsyncUpdate();
+}
 
 void SwellKeysProcessor::handleAsyncUpdate()
 {
@@ -81,12 +88,19 @@ void SwellKeysProcessor::handleAsyncUpdate()
             presetNameFromId = false;
         }
     }
-    // First run without a saved state: start on the first preset of the library view, in browse order.
-    if (id.isEmpty() && ! m->instruments.empty())
+    refreshCurrentPreset();
+    // First run without a saved state: start on the first preset of the library view, in browse order. Never over a
+    // restored state, even one without an instrument: its parameters are the project's.
+    if (id.isEmpty() && ! stateRestored.load() && ! m->instruments.empty())
     {
         juce::String first;
         for (auto& p : presets->all())
             if (p.source != PresetSource::user && p.instrumentAvailable) { first = p.key; break; }
+        {
+            // setStateInformation may have run meanwhile (any thread): checked again just before applying.
+            const juce::ScopedLock sl (uiLock);
+            if (stateRestored.load() || selectedId.isNotEmpty()) first.clear();
+        }
         if (first.isNotEmpty()) loadPreset (first, false);   // not a user choice: not added to the recents
     }
 }
@@ -99,6 +113,16 @@ void SwellKeysProcessor::selectInstrument (const juce::String& id)
         loadError.clear();   // the service reports again if this one fails
     }
     library->request (*client, id);
+    if (id.isEmpty())
+    {
+        // No instrument: the service delivers nothing for an empty id, so the previous one would keep playing.
+        // Same lock as a delivery: an older request still loading can no longer be delivered after this.
+        const juce::ScopedLock cl (client->lock);
+        deliver (nullptr, {}, {});
+        const juce::ScopedLock sl (uiLock);
+        loadedId.clear();
+        loadedForDisplay = nullptr;
+    }
 }
 
 juce::String SwellKeysProcessor::getSelectedInstrumentId() const { const juce::ScopedLock sl (uiLock); return selectedId; }
@@ -197,10 +221,14 @@ bool SwellKeysProcessor::loadPreset (const juce::String& key, bool addToRecents)
     for (auto& [id, v] : d.parameters) wanted[id] = v;
     applyValues (wanted);
     const auto applied = currentValues();
+    const auto* loadedInfo = presets->find (key);
+    const auto file = loadedInfo != nullptr && loadedInfo->source != PresetSource::instrument ? loadedInfo->file.getFullPathName() : juce::String();
     bool needsRequest = true;
     {
         const juce::ScopedLock sl (uiLock);
         presetKey = key;
+        presetKeyGeneration = presets->keyGeneration();
+        presetFilePath = file;
         presetName = d.name;
         presetValues = applied;
         presetError.clear();
@@ -244,6 +272,7 @@ void SwellKeysProcessor::resetPreset()
 juce::String SwellKeysProcessor::saveUserPreset (const juce::String& name, const juce::StringArray& tags, bool asNew)
 {
     syncPresetModel();
+    refreshCurrentPreset();   // the key must still be the current preset's file before it is overwritten
     auto fail = [this] (const juce::String& e) { const juce::ScopedLock sl (uiLock); presetError = e; return juce::String(); };
     const auto instrumentId = getSelectedInstrumentId();
     if (instrumentId.isEmpty()) return fail ("No instrument selected.");
@@ -298,6 +327,8 @@ juce::String SwellKeysProcessor::saveUserPreset (const juce::String& name, const
     {
         const juce::ScopedLock sl (uiLock);
         presetKey = key;
+        presetKeyGeneration = presets->keyGeneration();
+        presetFilePath = saved != nullptr ? saved->file.getFullPathName() : juce::String();
         presetName = saved != nullptr ? saved->name : d.name;
         presetValues = values;
         presetError.clear();
@@ -309,10 +340,47 @@ juce::String SwellKeysProcessor::saveUserPreset (const juce::String& name, const
 
 void SwellKeysProcessor::presetRenamed (const juce::String& oldKey, const juce::String& newKey, const juce::String& newName)
 {
+    // The key moves logged by the preset manager say exactly where the current preset went (its key may have been
+    // given to a copy of it): follow them rather than trusting the keys alone.
+    juce::ignoreUnused (oldKey, newKey, newName);
+    refreshCurrentPreset();
+}
+
+void SwellKeysProcessor::refreshCurrentPreset()
+{
+    syncPresetModel();
+    juce::String key, file;
+    juce::uint64 since;
+    {
+        const juce::ScopedLock sl (uiLock);
+        key = presetKey;
+        file = presetFilePath;
+        since = presetKeyGeneration;
+    }
+    if (key.isEmpty()) return;
+    auto k = key;
+    if (since != kUnknownGeneration)
+        k = presets->followKey (key, since);
+    else if (file.isNotEmpty() && key.startsWith ("user:"))
+    {
+        // Restored state: if the key now belongs to another file while the saved file is still there (rewritten
+        // elsewhere with a new id), the file wins.
+        const auto* info = presets->find (key);
+        if (info == nullptr || info->file.getFullPathName() != file)
+            if (const auto byFile = presets->keyForFile (juce::File (file)); byFile.isNotEmpty()) k = byFile;
+    }
+    const auto* info = presets->find (k);
     const juce::ScopedLock sl (uiLock);
-    if (presetKey != oldKey) return;
-    presetKey = newKey;
-    presetName = newName;
+    if (presetKey != key || presetKeyGeneration != since) return;   // changed meanwhile
+    presetKey = k;
+    presetKeyGeneration = presets->keyGeneration();
+    if (k.isEmpty()) presetFilePath.clear();   // the preset was deleted: Save becomes Save As
+    if (info != nullptr)
+    {
+        if (info->source != PresetSource::instrument) presetFilePath = info->file.getFullPathName();
+        presetName = info->name;   // renamed elsewhere (another instance, another host)
+        presetNameFromId = false;
+    }
 }
 
 //==============================================================================
@@ -348,7 +416,10 @@ bool SwellKeysProcessor::isBusesLayoutSupported (const BusesLayout& layouts) con
 
 double SwellKeysProcessor::getTailLengthSeconds() const
 {
-    return (double) pRelease->load() + 0.05;
+    // Release-trigger samples (damper, key-up noise) start at note-off and play to their end whatever the Release
+    // setting: the tail covers the longest one of the instrument, slowed down by a negative fine tune.
+    const double fineDown = std::exp2 (juce::jmax (0.0f, -pFine->load() * 0.01f) / 12.0);
+    return juce::jmax ((double) pRelease->load(), releaseTriggerTail.load() * fineDown) + 0.05;
 }
 
 void SwellKeysProcessor::updateSettings() noexcept
@@ -556,6 +627,7 @@ void SwellKeysProcessor::getStateInformation (juce::MemoryBlock& dest)
         const juce::ScopedLock sl (uiLock);
         state.setProperty ("presetKey", presetKey, nullptr);
         state.setProperty ("presetName", presetName, nullptr);
+        state.setProperty ("presetFile", presetFilePath, nullptr);
         state.setProperty ("presetSnapshot", valuesToJson (presetValues), nullptr);
     }
     if (auto xml = state.createXml())
@@ -568,19 +640,27 @@ void SwellKeysProcessor::setStateInformation (const void* data, int size)
     auto xml = getXmlFromBinary (data, size);
     if (xml == nullptr || ! xml->hasTagName (apvts.state.getType())) return;
     auto state = juce::ValueTree::fromXml (*xml);
+    stateRestored = true;   // from now on the first-run default never applies to this instance
     const int version = (int) state.getProperty ("stateFormatVersion", 1);
     const auto id = state.getProperty ("instrumentId").toString();
     // The parameters are the project's: never replaced by the preset's values.
     apvts.replaceState (state);
 
-    juce::String key, name;
+    juce::String key, name, file;
     ParamValues values;
     bool nameFromId = false;
     if (version >= 2 && state.hasProperty ("presetKey"))   // a future version: what it shares with version 2
     {
         key = state.getProperty ("presetKey").toString();
         name = state.getProperty ("presetName").toString();
+        file = state.getProperty ("presetFile").toString();
         values = valuesFromJson (state.getProperty ("presetSnapshot").toString());
+        if (id.isNotEmpty() && key == "inst:" + id && name == id)
+        {
+            // Migrated from version 1 and saved again before the first scan: the name is still the raw id.
+            if (const auto* e = library->model()->find (id)) name = e->displayName;
+            else nameFromId = ! library->hasScanned();
+        }
     }
     else if (id.isNotEmpty())
     {
@@ -596,9 +676,11 @@ void SwellKeysProcessor::setStateInformation (const void* data, int size)
         presetName = name;
         presetValues = values;
         presetNameFromId = nameFromId;
+        presetFilePath = file;
+        presetKeyGeneration = kUnknownGeneration;   // resolved on the message thread (refreshCurrentPreset)
         presetError.clear();
     }
-    if (id.isNotEmpty()) selectInstrument (id);
+    selectInstrument (id);   // an empty id too: the restored state has no instrument, the previous one stops
 }
 
 //==============================================================================
