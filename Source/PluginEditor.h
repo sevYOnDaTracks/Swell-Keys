@@ -8,6 +8,7 @@
 #include "UI/Components/LevelMeter.h"
 #include "UI/Components/Knob.h"
 #include "UI/Components/EffectsPanel.h"
+#include "UI/Illustrations.h"
 
 using Knob = swellkeys::ui::Knob;
 
@@ -31,6 +32,11 @@ public:
     void refreshNow();   // what the change messages and the timer do, at once
     void saveAs();       // Save > Save As... (name and tags dialog)
     void stepPreset (int delta);   // previous / next buttons
+    // Key of the illustration shown in the instrument banner ("" = none: the vector look), and its crossfade.
+    const juce::String& getBannerIllustration() const noexcept { return artKey; }
+    bool isBannerFading() const noexcept;
+    juce::Rectangle<int> getBannerArea() const noexcept { return stageArea; }
+    juce::Rectangle<int> getEffectsArea() const noexcept { return fxArea; }
 
 private:
     // Everything is laid out in the 1440 x 810 design space, then scaled as a whole (sharp: vector drawing).
@@ -50,6 +56,11 @@ private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void refreshInstrumentInfo();
     void refreshPresetInfo();
+    void refreshArt();                       // picks the banner's image for the current preset / instrument
+    void prepareArt();                       // makes its scaled version for the current size (paint only draws)
+    juce::Rectangle<float> artArea() const;  // where the image sits in the banner
+    float pixelScale() const;                // design units -> physical pixels (window scale x display scale)
+    void paintStage (juce::Graphics&);
     void loadPreset (const juce::String& key, bool addToRecents = true);
     void showSaveMenu();
     void editTags();
@@ -89,5 +100,10 @@ private:
     juce::uint32 lastTick = 0;
     int liveCounter = 0;
     juce::Random random;
+    juce::SharedResourcePointer<swellkeys::ui::Illustrations> art;
+    juce::String artKey;                     // banner image (key in 'art'), "" = none
+    juce::Image fadeFrom;                    // previous banner image, faded out after a change
+    juce::uint32 fadeStart = 0;
+    int artCheckCounter = 0, artGeneration = 0;
     juce::ComponentBoundsConstrainer constrainer;
 };

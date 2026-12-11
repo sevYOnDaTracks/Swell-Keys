@@ -87,6 +87,8 @@ SwellKeysEditor::SwellKeysEditor (SwellKeysProcessor& p)
     setResizable (true, true);
     const auto scale = (double) paths::loadSettings().getProperty ("uiScale", 0.85);
     setSize (juce::roundToInt (designWidth * juce::jlimit (0.6, 1.5, scale)), juce::roundToInt (designHeight * juce::jlimit (0.6, 1.5, scale)));
+    art->rescanIfChanged();   // images added to the user folder while no window was open
+    artGeneration = art->generation();
     refreshNow();
     startTimerHz (30);
 }
@@ -161,7 +163,7 @@ void SwellKeysEditor::layoutContent()
     rightArea = r.removeFromRight (330);
     r.removeFromRight (16);
     // Centre column: the instrument's identity as a compact header, the EFFECTS modules under it.
-    stageArea = r.removeFromTop (118);
+    stageArea = r.removeFromTop (192);
     r.removeFromTop (12);
     fxArea = r;
     effectsPanel.setBounds (fxArea);
@@ -198,6 +200,7 @@ void SwellKeysEditor::layoutContent()
     for (auto* k : { &velocity, &transpose, &fine, &bend }) k->setBounds (row2.removeFromLeft (kw).reduced (2, 0));
     rp.removeFromTop (16);
     polyphonyBox.setBounds (rp.removeFromTop (36).reduced (6, 0));
+    prepareArt();
 }
 
 void SwellKeysEditor::paintContent (juce::Graphics& g)
@@ -260,45 +263,7 @@ void SwellKeysEditor::paintContent (juce::Graphics& g)
         g.fillRect (bar.withWidth (bar.getWidth() * juce::jlimit (0.0f, 1.0f, proc.getLoadProgress())));
     }
 
-    // Stage: instrument identity, as a compact header above the effects. Illustrations arrive with the artwork
-    // (Assets/Instruments); until then a vector composition in the brand colours.
-    auto st = stageArea.toFloat();
-    juce::ColourGradient stageFill (colours::surface, st.getX(), st.getY(), colours::panel, st.getX(), st.getBottom(), false);
-    g.setGradientFill (stageFill);
-    g.fillRoundedRectangle (st, 12.0f);
-    g.setColour (colours::border.withAlpha (0.7f));
-    g.drawRoundedRectangle (st.reduced (0.5f), 12.0f, 1.0f);
-    {
-        juce::Graphics::ScopedSaveState ss (g);
-        g.reduceClipRegion (stageArea.reduced (1));
-        const auto c = st.getCentre().translated (0.0f, 30.0f);
-        for (int i = 0; i < 7; ++i)
-        {
-            const float rad = 50.0f + (float) i * 30.0f;
-            g.setColour (colours::champagne.withAlpha (0.04f + 0.01f * (float) (6 - i)));
-            g.drawEllipse (juce::Rectangle<float> (rad * 2.6f, rad * 2.0f).withCentre (c), 1.0f);
-        }
-        juce::ColourGradient halo (colours::champagne.withAlpha (0.10f), c.x, c.y, juce::Colours::transparentBlack, c.x, c.y + 150.0f, true);
-        g.setGradientFill (halo);
-        g.fillEllipse (juce::Rectangle<float> (560.0f, 300.0f).withCentre (c));
-    }
-    g.setColour (colours::champagne);
-    drawSpacedText (g, instCategory.toUpperCase(), st.withTrimmedTop (12.0f).withHeight (18.0f), uiFont (12.5f, true), 0.4f, juce::Justification::centred);
-    g.setColour (colours::text);
-    drawSpacedText (g, instName, st.withTrimmedTop (28.0f).withHeight (44.0f).reduced (20.0f, 0.0f), displayFont (34.0f), 0.04f, juce::Justification::centred);
-    const auto err = proc.getLoadError();
-    if (err.isNotEmpty())
-    {
-        g.setColour (colours::danger);
-        g.setFont (uiFont (13.5f));
-        g.drawFittedText (err, stageArea.withTrimmedTop (74).reduced (24, 6), juce::Justification::centred, 2);
-    }
-    else
-    {
-        g.setColour (colours::textDim);
-        g.setFont (uiFont (13.5f));
-        g.drawFittedText (instDetails, stageArea.withTrimmedTop (74).reduced (24, 4), juce::Justification::centredTop, 2);
-    }
+    paintStage (g);
 
     // Right panel.
     auto rp = rightArea.toFloat();
@@ -344,6 +309,202 @@ void SwellKeysEditor::paintContent (juce::Graphics& g)
     g.drawText ("SUSTAIN", statusArea.withTrimmedLeft (statusArea.getWidth() - 82), juce::Justification::centredLeft);
 }
 
+namespace
+{
+constexpr float kArtFocusX = 0.5f, kArtFocusY = 0.42f;   // the instrument sits in the middle of every illustration (keep its top)
+constexpr juce::uint32 kArtFadeMs = 220;
+}
+
+juce::Rectangle<float> SwellKeysEditor::artArea() const
+{
+    // The right part of the banner (wide enough to show most of the instrument, about 2.25:1), its left edge melting
+    // into the dark background behind the text.
+    const auto st = stageArea.toFloat();
+    return st.withTrimmedLeft (st.getWidth() - juce::jmin (st.getWidth() * 0.70f, st.getHeight() * 2.25f));
+}
+
+float SwellKeysEditor::pixelScale() const
+{
+    float s = (float) getWidth() / (float) designWidth;
+    if (isShowing())
+        if (auto* d = juce::Desktop::getInstance().getDisplays().getDisplayForRect (getScreenBounds()))
+            s *= (float) d->scale;
+    return s;
+}
+
+bool SwellKeysEditor::isBannerFading() const noexcept
+{
+    return fadeStart != 0 && juce::Time::getMillisecondCounter() - fadeStart < kArtFadeMs;
+}
+
+void SwellKeysEditor::refreshArt()
+{
+    ui::Illustrations::Subject subject;
+    const auto model = proc.getLibrary().model();
+    const auto* inst = model->find (proc.getSelectedInstrumentId());
+    if (inst != nullptr)
+    {
+        subject.categoryFolder = inst->categoryFolder;
+        subject.categoryDisplay = inst->categoryDisplay;
+        subject.instrumentName = inst->displayName;
+        subject.instrumentFolder = inst->folderName;
+    }
+    if (const auto* info = presets.find (proc.getCurrentPresetKey()))
+    {
+        subject.presetIllustration = info->illustration;
+        if (subject.categoryFolder.isEmpty()) { subject.categoryFolder = info->categoryFolder; subject.categoryDisplay = info->categoryDisplay; }
+    }
+    const auto key = art->find (subject);
+    if (key == artKey) return;
+
+    // Crossfade from the image shown until now (already scaled: taken from the cache, nothing decoded here).
+    fadeFrom = {};
+    if (artKey.isNotEmpty() && key.isNotEmpty())
+    {
+        const auto a = artArea();
+        const float sc = pixelScale();
+        const int w = juce::roundToInt (a.getWidth() * sc), h = juce::roundToInt (a.getHeight() * sc);
+        if (art->hasCover (artKey, w, h, kArtFocusX, kArtFocusY)) fadeFrom = art->getCover (artKey, w, h, kArtFocusX, kArtFocusY);
+    }
+    artKey = key;
+    fadeStart = key.isNotEmpty() && isShowing() ? juce::jmax ((juce::uint32) 1, juce::Time::getMillisecondCounter()) : 0;
+    prepareArt();
+    content.repaint (stageArea);
+}
+
+void SwellKeysEditor::prepareArt()
+{
+    if (artKey.isEmpty() || stageArea.isEmpty()) return;
+    const auto a = artArea();
+    const float sc = pixelScale();
+    art->getCover (artKey, juce::roundToInt (a.getWidth() * sc), juce::roundToInt (a.getHeight() * sc), kArtFocusX, kArtFocusY);
+}
+
+void SwellKeysEditor::paintStage (juce::Graphics& g)
+{
+    const auto st = stageArea.toFloat();
+    const auto err = proc.getLoadError();
+    const float physical = g.getInternalContext().getPhysicalPixelScaleFactor();
+    const auto aa = artArea();
+    juce::Image image;
+    if (artKey.isNotEmpty())   // normally a cache hit (prepareArt); made once here if the window moved to another display
+        image = art->getCover (artKey, juce::roundToInt (aa.getWidth() * physical), juce::roundToInt (aa.getHeight() * physical), kArtFocusX, kArtFocusY);
+
+    if (! image.isValid())
+    {
+        // No illustration for this instrument or category: the vector composition in the brand colours.
+        juce::ColourGradient stageFill (colours::surface, st.getX(), st.getY(), colours::panel, st.getX(), st.getBottom(), false);
+        g.setGradientFill (stageFill);
+        g.fillRoundedRectangle (st, 12.0f);
+        g.setColour (colours::border.withAlpha (0.7f));
+        g.drawRoundedRectangle (st.reduced (0.5f), 12.0f, 1.0f);
+        const float top = st.getY() + juce::jmax (0.0f, (st.getHeight() - 118.0f) * 0.5f);
+        {
+            juce::Graphics::ScopedSaveState ss (g);
+            g.reduceClipRegion (stageArea.reduced (1));
+            const auto c = juce::Point<float> (st.getCentreX(), top + 89.0f);
+            for (int i = 0; i < 7; ++i)
+            {
+                const float rad = 50.0f + (float) i * 30.0f;
+                g.setColour (colours::champagne.withAlpha (0.04f + 0.01f * (float) (6 - i)));
+                g.drawEllipse (juce::Rectangle<float> (rad * 2.6f, rad * 2.0f).withCentre (c), 1.0f);
+            }
+            juce::ColourGradient halo (colours::champagne.withAlpha (0.10f), c.x, c.y, juce::Colours::transparentBlack, c.x, c.y + 150.0f, true);
+            g.setGradientFill (halo);
+            g.fillEllipse (juce::Rectangle<float> (560.0f, 300.0f).withCentre (c));
+        }
+        g.setColour (colours::champagne);
+        drawSpacedText (g, instCategory.toUpperCase(), { st.getX(), top + 12.0f, st.getWidth(), 18.0f }, uiFont (12.5f, true), 0.4f, juce::Justification::centred);
+        g.setColour (colours::text);
+        drawSpacedText (g, instName, { st.getX() + 20.0f, top + 28.0f, st.getWidth() - 40.0f, 44.0f }, displayFont (34.0f), 0.04f, juce::Justification::centred);
+        const auto details = juce::Rectangle<float> (st.getX() + 24.0f, top + 74.0f, st.getWidth() - 48.0f, st.getBottom() - top - 78.0f).toNearestInt();
+        g.setFont (uiFont (13.5f));
+        g.setColour (err.isNotEmpty() ? colours::danger : colours::textDim);
+        g.drawFittedText (err.isNotEmpty() ? err : instDetails, details, err.isNotEmpty() ? juce::Justification::centred : juce::Justification::centredTop, 2);
+        return;
+    }
+
+    // Cinematic banner: the illustration on the right, melting into the dark on the left where the text sits.
+    juce::Path frame;
+    frame.addRoundedRectangle (st, 12.0f);
+    {
+        juce::Graphics::ScopedSaveState ss (g);
+        g.reduceClipRegion (frame);
+        g.setColour (juce::Colour (0xff09090a));   // the illustrations' own black (warm, not the blue-grey panels)
+        g.fillRect (st);
+
+        g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+        const float t = fadeFrom.isValid() && isBannerFading()
+                          ? juce::jlimit (0.0f, 1.0f, (float) (juce::Time::getMillisecondCounter() - fadeStart) / (float) kArtFadeMs) : 1.0f;
+        if (t < 1.0f)
+        {
+            g.setOpacity (1.0f);
+            g.drawImage (fadeFrom, aa, juce::RectanglePlacement::stretchToFit);
+        }
+        g.setOpacity (t);
+        g.drawImage (image, aa, juce::RectanglePlacement::stretchToFit);
+        g.setOpacity (1.0f);
+
+        // Left: opaque under the text, then fading out over the first part of the picture.
+        const juce::Colour ink (0xff09090a);
+        const float fadeW = aa.getWidth() * 0.5f;
+        juce::ColourGradient left (ink, aa.getX(), 0.0f, ink.withAlpha (0.0f), aa.getX() + fadeW, 0.0f, false);
+        left.addColour (0.25, ink.withAlpha (0.86f));
+        left.addColour (0.50, ink.withAlpha (0.52f));
+        left.addColour (0.75, ink.withAlpha (0.18f));
+        g.setGradientFill (left);
+        g.fillRect (aa.withWidth (fadeW + 1.0f));
+        // The illustrations light their top-left corner: dimmed, so the picture has no visible left edge.
+        juce::ColourGradient corner (ink.withAlpha (0.75f), aa.getX(), aa.getY(), ink.withAlpha (0.0f), aa.getX() + aa.getWidth() * 0.45f, aa.getY(), true);
+        g.setGradientFill (corner);
+        g.fillRect (aa);
+        // Top and bottom: a soft fade so the picture sits inside the frame.
+        juce::ColourGradient bottom (ink.withAlpha (0.0f), 0.0f, st.getBottom() - st.getHeight() * 0.35f, ink.withAlpha (0.65f), 0.0f, st.getBottom(), false);
+        g.setGradientFill (bottom);
+        g.fillRect (st.withTop (st.getBottom() - st.getHeight() * 0.35f));
+        juce::ColourGradient topFade (ink.withAlpha (0.45f), 0.0f, st.getY(), ink.withAlpha (0.0f), 0.0f, st.getY() + st.getHeight() * 0.22f, false);
+        g.setGradientFill (topFade);
+        g.fillRect (st.withHeight (st.getHeight() * 0.22f));
+        // Vignette.
+        const auto c = aa.getCentre();
+        juce::ColourGradient vignette (ink.withAlpha (0.0f), c.x, c.y, ink.withAlpha (0.55f), aa.getRight() + 40.0f, st.getY() - 10.0f, true);
+        vignette.addColour (0.55, ink.withAlpha (0.0f));
+        g.setGradientFill (vignette);
+        g.fillRect (aa);
+        // A faint warm light behind the title.
+        juce::ColourGradient warm (colours::champagne.withAlpha (0.07f), st.getX() + 40.0f, st.getY() + 20.0f,
+                                   colours::champagne.withAlpha (0.0f), st.getX() + 360.0f, st.getY() + 20.0f, true);
+        g.setGradientFill (warm);
+        g.fillRect (st);
+    }
+    g.setColour (colours::border.withAlpha (0.8f));
+    g.drawRoundedRectangle (st.reduced (0.5f), 12.0f, 1.0f);
+    // A lit top edge fading out at both ends.
+    juce::ColourGradient edge (colours::champagne.withAlpha (0.0f), st.getX() + 12.0f, 0.0f, colours::champagne.withAlpha (0.0f), st.getRight() - 12.0f, 0.0f, false);
+    edge.addColour (0.3, colours::champagne.withAlpha (0.55f));
+    g.setGradientFill (edge);
+    g.fillRect (st.getX() + 12.0f, st.getY() + 0.5f, st.getWidth() - 24.0f, 1.2f);
+
+    // Text block, vertically centred on the left.
+    const float tx = st.getX() + 28.0f, tw = st.getWidth() * 0.50f;
+    const float blockH = 18.0f + 6.0f + 46.0f + 14.0f + 40.0f;
+    float y = st.getY() + juce::jmax (14.0f, (st.getHeight() - blockH) * 0.5f);
+    g.setColour (colours::champagne);
+    drawSpacedText (g, instCategory.toUpperCase(), { tx, y, tw, 18.0f }, uiFont (12.5f, true), 0.4f, juce::Justification::centredLeft);
+    y += 24.0f;
+    g.setColour (colours::text);
+    const auto titleFont = displayFont (instName.length() > 18 ? 32.0f : 38.0f);
+    drawSpacedText (g, instName, { tx - 1.0f, y, st.getWidth() * 0.62f, 46.0f }, titleFont, 0.04f, juce::Justification::centredLeft);
+    y += 52.0f;
+    g.setColour (colours::champagne.withAlpha (0.7f));
+    g.fillRect (tx, y, 34.0f, 1.5f);
+    y += 12.0f;
+    g.setFont (uiFont (13.0f));
+    g.setColour (err.isNotEmpty() ? colours::danger : colours::text.withAlpha (0.62f));
+    g.drawFittedText (err.isNotEmpty() ? err : instDetails, juce::Rectangle<float> (tx, y, tw, st.getBottom() - y - 10.0f).toNearestInt(),
+                      juce::Justification::topLeft, 3, 1.0f);
+}
+
 void SwellKeysEditor::refreshInstrumentInfo()
 {
     shownId = proc.getSelectedInstrumentId();
@@ -368,6 +529,7 @@ void SwellKeysEditor::refreshInstrumentInfo()
     }
     else if (! proc.getLibrary().root().isDirectory())
         instDetails = "Library not found. Open Library & Settings (gear button) and choose Relocate... or Import Library...";
+    refreshArt();
 }
 
 void SwellKeysEditor::refreshPresetInfo()
@@ -384,6 +546,7 @@ void SwellKeysEditor::refreshPresetInfo()
     favouriteButton.setToggleState (fav, juce::dontSendNotification);
     favouriteButton.setTooltip (fav ? "Remove the preset from the favourites" : "Add the preset to the favourites");
     browser.setCurrentKey (shownPresetKey);
+    refreshArt();   // a preset may name its own illustration
     content.repaint (headerArea);
 }
 
@@ -519,6 +682,25 @@ void SwellKeysEditor::timerCallback()
     const bool expCurve = proc.apvts.getRawParameterValue (params::id::envCurve)->load() >= 0.5f;
     linButton.setToggleState (! expCurve, juce::dontSendNotification);
     expButton.setToggleState (expCurve, juce::dontSendNotification);
+
+    // The user's illustration folder: new or replaced images show up without reopening the window.
+    if (++artCheckCounter >= 60)
+    {
+        artCheckCounter = 0;
+        art->rescanIfChanged();
+        if (art->generation() != artGeneration)   // also when another window of the plug-in saw the change first
+        {
+            artGeneration = art->generation();
+            artKey.clear();
+            refreshArt();
+            browser.refresh();
+        }
+    }
+    if (fadeStart != 0)
+    {
+        content.repaint (stageArea);
+        if (! isBannerFading()) fadeStart = 0, fadeFrom = {};
+    }
 
     if (libraryPage.isVisible() && ++liveCounter >= 5)
     {

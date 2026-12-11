@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "../../Library/PresetManager/PresetManager.h"
+#include "../Illustrations.h"
 #include <set>
 
 namespace swellkeys::ui
@@ -45,6 +46,9 @@ public:
     int getResultCount() const noexcept { return resultCount; }
     juce::StringArray getVisibleKeys() const;          // presets in the order shown (collapsed groups excluded)
     bool isGrouped() const;
+    // Illustration key drawn as the thumbnail of a category header ("" = none / not a header). Tests.
+    juce::String headerIllustration (const juce::String& categoryDisplay) const;
+    void collapseAllGroups (bool collapse);           // grouped view: every category folded / unfolded
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -52,13 +56,13 @@ public:
 private:
     struct Entry
     {
-        juce::String key, name, category, instrumentId, description;
+        juce::String key, name, category, categoryFolder, instrumentId, description;
         juce::StringArray tags;
         PresetSource source = PresetSource::instrument;
         juce::File file;
         bool available = true;
     };
-    struct Row { bool header = false; juce::String category; int count = 0; int entry = -1; };
+    struct Row { bool header = false; juce::String category; int count = 0; int entry = -1; juce::String art; };
 
     class ViewTabs;
     class TagPicker;
@@ -69,6 +73,8 @@ private:
     void showTagPicker();
     void showContextMenu (const Entry&);
     int rowForKey (const juce::String&) const;
+    juce::Rectangle<float> thumbnailArea (int rowHeight) const;
+    float pixelScale() const;
 
     int getNumRows() override { return (int) rows.size(); }
     void paintListBoxItem (int row, juce::Graphics&, int w, int h, bool selected) override;
@@ -76,6 +82,7 @@ private:
     juce::String getTooltipForRow (int row) override;
 
     PresetManager& presets;
+    juce::SharedResourcePointer<Illustrations> art;
     PresetManager::View view = PresetManager::View::library;
     juce::String category;
     juce::StringArray tagFilter;
