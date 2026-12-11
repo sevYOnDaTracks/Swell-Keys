@@ -48,9 +48,17 @@ Le label d'une bibliothèque importée est fixé à l'import (nom du dossier, re
 - `mapping` : instantané des samples (chemins relatifs à la racine, portables), sert à signaler les samples manquants
   au chargement. Les samples ne sont jamais copiés.
 - Les effets Delay et Reverb sont des paramètres comme les autres (ids `dly*` / `rev*`, indice de version 2) : ils
-  sont dans `parameters`. Un preset qui ne les contient pas (instrument, bibliothèque, ancien preset) les remet à leur
-  valeur par défaut, c'est-à-dire éteints. Les sections de Reverse et de modulation n'existent pas encore (phases 5
-  et 7) : elles ne sont pas écrites.
+  sont dans `parameters`. Un preset qui ne les contient pas (instrument, bibliothèque, ancien preset utilisateur) les
+  remet à leur valeur par défaut, c'est-à-dire **allumés, en léger** (`params::defaults` dans
+  `Source/Parameters/Parameters.h` : Reverb Hall HQ 16 %, 1,8 s, pré-delay 15 ms, taille 55 %, tone 60 %, damping
+  50 %, largeur 100 % ; Delay synchro 1/8D, feedback 20 %, mix 9 %, coupe-bas 250 Hz, coupe-haut 4,5 kHz, Ping-Pong,
+  largeur 80 %). Ces valeurs font partie du preset : juste après le chargement il n'est pas « EDITED » et Reset
+  Preset y revient. Un preset qui stocke ses effets garde exactement ses valeurs (éteints compris). Les sections de
+  Reverse et de modulation n'existent pas encore (phases 5 et 7) : elles ne sont pas écrites.
+- Projet DAW : un état qui contient les `rev*` / `dly*` les restaure tels quels. Un projet enregistré avant les effets
+  (aucun `revOn` / `dlyOn` dans l'état, v1 ou v2) les restaure **éteints** (`setStateInformation`), pour qu'un mix
+  existant ne change pas de son ; les valeurs du preset mémorisées pour « EDITED » / Reset les notent éteints aussi
+  (ce que le preset appliquait alors). Recliquer le preset donne les effets légers.
   Toute section inconnue lue dans un fichier est conservée telle quelle au ré-enregistrement.
 - Migration : `formatVersion` absent ou 0 → lu comme 1 ; version supérieure → lu au mieux, jamais écrasé sans
   Save As.

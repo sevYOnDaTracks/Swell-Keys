@@ -1,5 +1,38 @@
 # Swell Keys — rapport de tests
 
+## Effets légers par défaut (11 décembre 2026)
+
+Demande du propriétaire : Reverb et Delay allumés, en léger, sur tous les presets cliqués (sinon le son est plat et
+sec). `SwellKeysTests` : **648 / 648** synthétiques, **756 / 756** sur `Banque & preset` (726 / 726 en `--quick`).
+
+Valeurs (`params::defaults`) : Reverb Hall, HQ, mix 16 %, longueur 1,8 s, pré-delay 15 ms, taille 55 %, tone 60 %,
+damping 50 %, largeur 100 % ; Delay synchro 1/8D, feedback 20 %, mix 9 %, coupe-bas 250 Hz, coupe-haut 4,5 kHz,
+Ping-Pong, largeur 80 %. CPU des deux effets à ces valeurs : 72 µs par bloc de 512 à 48 kHz (0,68 % du temps réel,
+HQ gardé car < 1 %).
+
+Mesure « léger » : accord de 4 notes vélocité 100 tenu 2 s, rendu avec les effets moins rendu sec (même instrument,
+processeurs neufs) = ce que les effets ajoutent ; puis accord fortissimo de 10 notes pour le crête.
+
+| Instrument | Ajout pendant la note (reverb seule / delay seul) | Ajout dans la 1 s après note-off (vs sec à ce moment) | Crête ff 10 notes sec → effets |
+|---|---|---|---|
+| Keys/Classic Rhodes (1er lancement) | −14,8 dB (−15,0 / −25,6) | −28,9 dB (−7,0 dB) | −3,6 → −3,8 dBFS |
+| Piano/Cinematic (1er piano) | −14,1 dB (−14,5 / −22,2) | −34,6 dB (−3,1 dB) | −2,8 → −2,8 dBFS |
+| Organ/Church | −13,7 dB (−14,4 / −21,4) | −25,0 dB (−5,1 dB) | −3,2 → −2,9 dBFS |
+| Percusive/Celeste | −13,7 dB (−14,8 / −23,1) | −46,3 dB (+3,7 dB) | −1,8 → −1,7 dBFS |
+| Plucks/Classic marimba | −14,3 dB (−14,5 / −24,1) | −62,5 dB (+1,7 dB) | **+3,9 → +3,9 dBFS** |
+| Keys/Tone (synthétique) | −14,1 dB (−14,5 / −23,1) | −29,2 dB | −3,2 → −3,2 dBFS |
+
+Les dB sont des rapports d'énergie à l'énergie sèche de la note. L'espace s'entend (environ −14 dB) sans couvrir
+l'instrument ; après note-off la queue reste à −25 dB ou moins de la note. Les effets n'ajoutent jamais plus de
+0,3 dB de crête. Le marimba sature **déjà à sec** sur 10 notes fortissimo (+3,9 dBFS) : c'est le niveau de
+l'instrument, pas des effets (défaut signalé, non corrigé ici).
+
+Règles testées : preset d'instrument, `.skpreset` de bibliothèque sans effets, preset utilisateur antérieur aux effets
+→ effets légers ; `.skpreset` avec sa section d'effets et preset utilisateur aux effets réglés → exactement ses
+valeurs ; preset utilisateur enregistré effets éteints → reste éteint (Reset aussi) ; nouvelle instance → effets
+légers ; pas « EDITED » juste après chargement, Reset Preset revient aux effets légers ; projet avec effets → exact ;
+projet sans `rev*` / `dly*` (v2 et v1) → effets éteints, pas « EDITED », Reset les laisse éteints.
+
 ## Phase 3 + Delay/Reverb (11 décembre 2026, version 0.2.0, commit 8cc4112)
 
 Mesures sur cette machine (MacBook Pro M4 Pro, macOS 27.2). Journaux : `Tests/out/final-*.txt` (non versionnés).

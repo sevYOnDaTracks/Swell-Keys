@@ -911,18 +911,18 @@ void testProcessor (const juce::File& libraryRoot, bool quick)
         waitUntil ([&] { return ! p.isLoading() && p.getLoadedInstrumentId() == id; }, 30000);
         renderProc (p, {}, 512, 256);
 
-        bool defaultsOff = param (p, params::id::revOn) < 0.5f && param (p, params::id::dlyOn) < 0.5f;
+        bool defaultsOn = param (p, params::id::revOn) >= 0.5f && param (p, params::id::dlyOn) >= 0.5f;
         for (auto* fxId : params::effectIds)
         {
             auto* prm = dynamic_cast<juce::RangedAudioParameter*> (p.apvts.getParameter (fxId));
-            defaultsOff &= prm != nullptr && prm->getVersionHint() == params::kVersionHintEffects;
+            defaultsOn &= prm != nullptr && prm->getVersionHint() == params::kVersionHintEffects;
         }
-        check (defaultsOff, "20 effect parameters (version hint 2), both effects off by default");
-        check (std::abs (param (p, params::id::revMix) - 25.0f) < 1e-3f && std::abs (param (p, params::id::revLength) - 2.2f) < 1e-3f
-               && std::abs (param (p, params::id::revPredelay) - 20.0f) < 1e-3f && param (p, params::id::dlySync) >= 0.5f
-               && p.apvts.getParameter (params::id::dlyDivision)->getCurrentValueAsText() == "1/8D"
-               && std::abs (param (p, params::id::dlyFeedback) - 30.0f) < 1e-3f && std::abs (param (p, params::id::dlyMix) - 20.0f) < 1e-3f,
-               "musical defaults: reverb Hall 25 %, 2.2 s, 20 ms; delay 1/8D synced, feedback 30 %, mix 20 %");
+        check (defaultsOn, "20 effect parameters (version hint 2), both effects on by default (light)");
+        check (p.apvts.getParameter (params::id::dlyDivision)->getCurrentValueAsText() == params::defaults::dlyDivision && param (p, params::id::dlySync) >= 0.5f,
+               juce::String ("delay synced to ") + params::defaults::dlyDivision + " by default");
+        // The instrument's own tail first: effects off (switched on again by noteTail).
+        setParam (p, params::id::revOn, 0.0f);
+        setParam (p, params::id::dlyOn, 0.0f);
         setParam (p, params::id::release, 0.05f);
         const double baseTail = p.getTailLengthSeconds();
 
@@ -944,11 +944,12 @@ void testProcessor (const juce::File& libraryRoot, bool quick)
         {
             setParam (p, params::id::revOn, fxOn ? 1.0f : 0.0f);
             setParam (p, params::id::dlyOn, fxOn ? 1.0f : 0.0f);
+            renderProc (p, {}, 4800, 256);   // the 20 ms power crossfade completes before the note (spill-over otherwise)
             auto out = renderProc (p, { { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 110) }, { 4800, juce::MidiMessage::noteOff (1, 60) } }, 48000 * 2, 256);
             return std::sqrt (energy (out, 48000, 48000 + 24000) / 48000.0);
         };
         const double dryTail = noteTail (false), wetTail = noteTail (true);
-        check (wetTail > 1.0e-3 && dryTail < 1.0e-5, "tails ring after note-off with the transport stopped (1 s later, release 50 ms)",
+        check (wetTail > 1.0e-4 && dryTail < 1.0e-5, "tails ring after note-off with the transport stopped (1 s later, release 50 ms, light defaults)",
                "RMS " + juce::String (juce::Decibels::gainToDecibels ((float) wetTail), 1) + " dBFS with effects, "
                    + juce::String (juce::Decibels::gainToDecibels ((float) dryTail + 1e-12f), 1) + " dBFS without");
         const double tail = p.getTailLengthSeconds();
@@ -1025,15 +1026,16 @@ void testProcessor (const juce::File& libraryRoot, bool quick)
                 if (std::abs (p.apvts.getParameter (fxId)->getValue() - q.apvts.getParameter (fxId)->getValue()) >= 1e-5f) { same = false; differs << fxId << " " << param (p, fxId) << "/" << param (q, fxId) << " "; }
             check (same && param (q, params::id::revOn) >= 0.5f && std::abs (param (q, params::id::dlyTimeMs) - 420.0f) < 0.05f,
                    "state round trip keeps every effect parameter", differs);
-            // A project saved before the effects existed: no effect parameter in it -> defaults (off).
+            // A project saved before the effects existed: no effect parameter in it -> switched off, the rest at defaults.
             auto xml = juce::AudioProcessor::getXmlFromBinary (state.getData(), (int) state.getSize());
             for (auto* fxId : params::effectIds)
                 if (auto* e = xml->getChildByAttribute ("id", fxId)) xml->removeChildElement (e, true);
             juce::MemoryBlock old;
             juce::AudioProcessor::copyXmlToBinary (*xml, old);
-            q.setStateInformation (old.getData(), (int) old.getSize());
-            check (param (q, params::id::revOn) < 0.5f && param (q, params::id::dlyOn) < 0.5f && std::abs (param (q, params::id::revMix) - 25.0f) < 1e-3f,
-                   "an older project without effect parameters restores them at their defaults (off)");
+            q.setStateInformation (old.getData(), (int) old.getSize());   // over a state with both effects on
+            check (param (q, params::id::revOn) < 0.5f && param (q, params::id::dlyOn) < 0.5f
+                   && std::abs (param (q, params::id::revMix) - params::defaults::revMix) < 1e-3f,
+                   "an older project without effect parameters restores them off (other effect parameters at their defaults)");
         }
         const auto key = p.saveUserPreset ("FX Test", {}, true);
         check (key.isNotEmpty(), "user preset saved with both effects on", p.getPresetError());
@@ -1052,7 +1054,8 @@ void testProcessor (const juce::File& libraryRoot, bool quick)
             auto* prm = p.apvts.getParameter (fxId);
             reset &= std::abs (prm->getValue() - prm->getDefaultValue()) < 1e-6f;
         }
-        check (reset && param (p, params::id::revOn) < 0.5f, "the instrument preset puts every effect back to its default (off)");
+        check (reset && param (p, params::id::revOn) >= 0.5f && param (p, params::id::dlyOn) >= 0.5f && ! p.isPresetModified(),
+               "the instrument preset puts every effect back to its default (both on, light), not shown as edited");
         p.getPresets().remove (key);   // the shared user preset folder is used by later tests
 
         p.setPlayHead (nullptr);
@@ -1086,6 +1089,391 @@ void testProcessor (const juce::File& libraryRoot, bool quick)
         paths::setLibraryRootOverride ({});
     }
 }
+
+//==============================================================================
+// Light effects on every preset that does not store its own (owner's rule: "reverb and delay on, light, on every
+// preset we click, otherwise it sounds flat and dry"), and projects older than the effects keep their sound.
+bool effectsAtDefaults (SwellKeysProcessor& p, juce::String& differs)
+{
+    bool ok = true;
+    for (auto* fxId : params::effectIds)
+    {
+        auto* prm = p.apvts.getParameter (fxId);
+        if (std::abs (prm->getValue() - prm->getDefaultValue()) > 1.0e-6f) { ok = false; differs << fxId << "=" << param (p, fxId) << " "; }
+    }
+    return ok;
+}
+
+std::map<juce::String, float> effectValues (SwellKeysProcessor& p)   // normalised
+{
+    std::map<juce::String, float> v;
+    for (auto* fxId : params::effectIds) v[fxId] = p.apvts.getParameter (fxId)->getValue();
+    return v;
+}
+
+bool sameValues (const std::map<juce::String, float>& a, const std::map<juce::String, float>& b, juce::String& differs)
+{
+    bool ok = true;
+    for (auto& [id, v] : a)
+        if (auto it = b.find (id); it == b.end() || std::abs (it->second - v) > 1.0e-5f) { ok = false; differs << id << " "; }
+    return ok;
+}
+
+juce::String fxSummary (SwellKeysProcessor& p)
+{
+    juce::String t;
+    for (auto* fxId : params::effectIds) t << fxId << " " << p.apvts.getParameter (fxId)->getCurrentValueAsText() << ", ";
+    return t.dropLastCharacters (2);
+}
+
+// A fresh processor on the instrument preset of 'id' (its light effects); 'mode': 0 effects switched off before any
+// audio (bit-exact dry), 1 as loaded (both), 2 reverb only, 3 delay only. Offline, so a streamed sample never fades
+// out on late disk data.
+Stereo renderFresh (const juce::String& id, int mode, const std::vector<std::pair<int, juce::MidiMessage>>& ev, int total, juce::String& error)
+{
+    SwellKeysProcessor p;
+    p.setNonRealtime (true);
+    p.setPlayConfigDetails (0, 2, 48000, 512);
+    p.prepareToPlay (48000, 512);
+    waitUntil ([&] { return p.getLibrary().hasScanned(); }, 60000);
+    p.loadPreset ("inst:" + id, false);
+    if (! waitUntil ([&] { return ! p.isLoading() && p.getLoadedInstrumentId() == id; }, 120000)) { error = "instrument not loaded: " + id; return Stereo(); }
+    juce::String differs;
+    if (! effectsAtDefaults (p, differs) || p.isPresetModified()) error = "instrument preset not at the light defaults: " + differs;
+    if (mode == 0 || mode == 3) setParam (p, params::id::revOn, 0.0f);
+    if (mode == 0 || mode == 2) setParam (p, params::id::dlyOn, 0.0f);
+    renderProc (p, {}, 512, 512);   // the audio thread takes the instrument
+    return renderProc (p, ev, total, 512);
+}
+
+struct Levels
+{
+    // Energy the effects add (render with them - dry render) vs the dry energy of the note: over the note, and in the
+    // 1 s after note-off (also vs the dry signal in that same second).
+    double noteDb = 0, tailDb = 0, tailVsDryTailDb = 0, reverbNoteDb = 0, delayNoteDb = 0;
+    float peakDry = 0, peakFx = 0;   // fortissimo 10-note chord
+    juce::String error;
+    juce::String text() const
+    {
+        auto dbfs = [] (float g) { return juce::String (juce::Decibels::gainToDecibels (g, -200.0f), 1); };
+        return "added energy vs dry: " + juce::String (noteDb, 1) + " dB over the note (reverb alone " + juce::String (reverbNoteDb, 1)
+               + ", delay alone " + juce::String (delayNoteDb, 1) + "), " + juce::String (tailDb, 1) + " dB in the 1 s after note-off ("
+               + juce::String (tailVsDryTailDb, 1) + " dB vs the dry signal there); ff 10-note chord peak " + dbfs (peakDry) + " dBFS dry -> "
+               + dbfs (peakFx) + " dBFS with the light effects";
+    }
+};
+
+// The light effects measured on an instrument: a 4-note chord (velocity 100) held 2 s, then a fortissimo 10-note chord.
+// "Added" = (render with the effects) - (dry render), sample by sample: the dry path stays at unity below 50 % mix,
+// so the difference is exactly what the reverb and the delay add.
+Levels measureLight (const juce::String& id)
+{
+    Levels L;
+    const int sr = 48000, offAt = 2 * sr, total = offAt + sr;
+    std::vector<std::pair<int, juce::MidiMessage>> chord;
+    for (int k : { 48, 55, 60, 64 }) chord.push_back ({ 0, juce::MidiMessage::noteOn (1, k, (juce::uint8) 100) });
+    for (int k : { 48, 55, 60, 64 }) chord.push_back ({ offAt, juce::MidiMessage::noteOff (1, k) });
+    const auto dry = renderFresh (id, 0, chord, total, L.error);
+    auto db = [] (double a, double b) { return 10.0 * std::log10 ((a + 1e-30) / (b + 1e-30)); };
+    auto addedEnergy = [&] (const Stereo& with, size_t from, size_t to)
+    {
+        double e = 0.0;
+        for (size_t i = from; i < std::min (to, with.size()); ++i)
+        {
+            const double dl = (double) with.l[i] - dry.l[i], dr = (double) with.r[i] - dry.r[i];
+            e += dl * dl + dr * dr;
+        }
+        return e;
+    };
+    const auto both = renderFresh (id, 1, chord, total, L.error), rev = renderFresh (id, 2, chord, total, L.error), dly = renderFresh (id, 3, chord, total, L.error);
+    for (auto* r : { &dry, &both, &rev, &dly })
+        if (r->size() != (size_t) total && L.error.isEmpty()) L.error = "render failed";
+    if (L.error.isNotEmpty()) return L;
+    const double dryNote = energy (dry, 0, (size_t) offAt);
+    L.noteDb = db (addedEnergy (both, 0, (size_t) offAt), dryNote);
+    L.reverbNoteDb = db (addedEnergy (rev, 0, (size_t) offAt), dryNote);
+    L.delayNoteDb = db (addedEnergy (dly, 0, (size_t) offAt), dryNote);
+    L.tailDb = db (addedEnergy (both, (size_t) offAt, (size_t) total), dryNote);
+    L.tailVsDryTailDb = db (addedEnergy (both, (size_t) offAt, (size_t) total), energy (dry, (size_t) offAt, (size_t) total));
+
+    std::vector<std::pair<int, juce::MidiMessage>> ff;
+    for (int k : { 36, 43, 48, 52, 55, 60, 64, 67, 72, 76 }) ff.push_back ({ 0, juce::MidiMessage::noteOn (1, k, (juce::uint8) 127) });
+    ff.push_back ({ sr, juce::MidiMessage::allNotesOff (1) });
+    const auto ffDry = renderFresh (id, 0, ff, 3 * sr, L.error), ffWet = renderFresh (id, 1, ff, 3 * sr, L.error);
+    L.peakDry = peak (ffDry);
+    L.peakFx = allFinite (ffWet) ? peak (ffWet) : 1.0e9f;
+    return L;
+}
+
+// Light = present over the note (a real space, not a trace) yet well under the dry instrument, and no wash after
+// note-off (the added tail stays far below the note).
+bool isLight (const Levels& L)
+{
+    return L.error.isEmpty() && L.noteDb > -24.0 && L.noteDb < -8.0 && L.tailDb < -14.0;
+}
+
+// Peak: below -1 dBFS. 'strict' (the instrument a first launch plays): always. Otherwise an instrument whose dry chord
+// already reaches -1 dBFS (an instrument level, not the effects) passes when the effects add at most 0.5 dB to it.
+bool peakOk (const Levels& L, bool strict)
+{
+    const float limit = juce::Decibels::decibelsToGain (-1.0f);
+    if (L.peakFx < limit) return true;
+    return ! strict && L.peakDry >= limit && L.peakFx <= L.peakDry * juce::Decibels::decibelsToGain (0.5f);
+}
+
+void testLightDefaults (const juce::File& libraryRoot, bool quick)
+{
+    section ("Effects: light reverb and delay on every preset that does not store its own");
+    auto base = testTempFolder().getChildFile ("swellkeys-fx-light");
+    base.deleteRecursively();
+    auto lib = base.getChildFile ("Library");
+    const juce::String id = "Keys/Tone", id2 = "Keys/Tone Two";
+    bool written = writeTone (lib.getChildFile (id + "/Tone C4.wav"), 48, 1.5) && writeTone (lib.getChildFile (id + "/Tone C5.wav"), 60, 1.5)
+                   && writeTone (lib.getChildFile (id2 + "/Two C4.wav"), 48, 1.5);
+    // Library presets: one without effect values, one with its own effect section.
+    written &= lib.getChildFile (id + "/Warm.skpreset").replaceWithText (
+        R"({ "format": "swellkeys.preset", "formatVersion": 1, "name": "Warm", "instrument": { "id": "Keys/Tone" }, "parameters": { "release": 1.0 } })");
+    written &= lib.getChildFile (id + "/Wide.skpreset").replaceWithText (
+        R"({ "format": "swellkeys.preset", "formatVersion": 1, "name": "Wide", "instrument": { "id": "Keys/Tone" },)"
+        R"( "parameters": { "release": 0.8, "revOn": 1, "revAlgo": 0, "revMix": 30, "revLength": 0.9, "dlyOn": 0, "dlyMix": 35 } })");
+    check (written, "synthetic library written (2 instruments, 2 library presets: one without effect values, one with)");
+    const auto savedSupport = paths::supportFolder();
+    paths::setSupportFolderOverride (base.getChildFile ("Support"));
+    paths::setLibraryRootOverride (lib);
+    {
+        // The defaults themselves.
+        {
+            SwellKeysProcessor fresh;
+            juce::String differs;
+            auto text = [&] (const char* pid) { return fresh.apvts.getParameter (pid)->getCurrentValueAsText(); };
+            auto in = [&] (const char* pid, float lo, float hi) { const float v = param (fresh, pid); return v >= lo - 1e-4f && v <= hi + 1e-4f; };
+            const bool light = param (fresh, params::id::revOn) >= 0.5f && text (params::id::revAlgo) == "Hall" && in (params::id::revMix, 15, 18)
+                               && in (params::id::revLength, 1.6f, 2.0f) && in (params::id::revPredelay, 10, 20) && in (params::id::revSize, 50, 60)
+                               && in (params::id::revTone, 55, 65) && in (params::id::revDamping, 45, 55) && in (params::id::revWidth, 100, 100)
+                               && param (fresh, params::id::dlyOn) >= 0.5f && param (fresh, params::id::dlySync) >= 0.5f
+                               && (text (params::id::dlyDivision) == "1/8D" || text (params::id::dlyDivision) == "1/4")
+                               && in (params::id::dlyFeedback, 18, 22) && in (params::id::dlyMix, 8, 10) && in (params::id::dlyLowCut, 200, 300)
+                               && in (params::id::dlyHighCut, 4000, 5000) && text (params::id::dlyMode) == "Ping-Pong" && in (params::id::dlyWidth, 75, 85);
+            check (light && effectsAtDefaults (fresh, differs), "new instance, before any preset: reverb and delay on at the light defaults", fxSummary (fresh));
+
+            // CPU of the defaults (HQ reverb + delay) per 512-sample block at 48 kHz: best of 5 runs (other processes).
+            const auto settings = fresh.currentFxSettings (120.0);
+            const double sr = 48000.0, realTimeUs = 1.0e6 * 512.0 / sr;
+            double best = 1.0e9;
+            for (int run = 0; run < 5; ++run)
+            {
+                EffectsChain chain;
+                chain.prepare (sr);
+                auto in512 = noise (sr, 512.0 / sr, 0.3f, run + 1);
+                Stereo buf = in512;
+                for (int i = 0; i < 50; ++i) { buf = in512; chain.process (buf.l.data(), buf.r.data(), 512, settings); }
+                const auto t0 = juce::Time::getHighResolutionTicks();
+                for (int i = 0; i < 400; ++i) { buf = in512; chain.process (buf.l.data(), buf.r.data(), 512, settings); }
+                best = std::min (best, juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0) * 1.0e6 / 400.0);
+            }
+            check (settings.reverbOn && settings.delayOn && settings.reverb.hq == params::defaults::revHQ && best < 0.01 * realTimeUs,
+                   "light defaults (reverb HQ + delay) cost under 1 % of a 512-sample block at 48 kHz",
+                   juce::String (best, 1) + " us per block (" + juce::String (100.0 * best / realTimeUs, 2) + " %), HQ " + (settings.reverb.hq ? "on" : "off"));
+        }
+
+        SwellKeysProcessor p;
+        p.setPlayConfigDetails (0, 2, 48000, 256);
+        p.prepareToPlay (48000, 256);
+        // First launch: the first preset of the library, with the light effects, not edited.
+        check (waitUntil ([&] { return p.getLibrary().hasScanned() && p.getCurrentPresetKey().isNotEmpty(); }, 30000), "first launch: a preset is loaded");
+        juce::String differs;
+        check (effectsAtDefaults (p, differs) && param (p, params::id::revOn) >= 0.5f && param (p, params::id::dlyOn) >= 0.5f && ! p.isPresetModified(),
+               "first launch (" + p.getCurrentPresetKey() + "): reverb and delay on, light, not shown as edited", differs);
+        auto& pm = p.getPresets();
+
+        // Every instrument preset.
+        int instPresets = 0;
+        bool allLight = true;
+        juce::String bad;
+        juce::StringArray instKeys;
+        for (auto& info : pm.all()) if (info.source == PresetSource::instrument) instKeys.add (info.key);
+        for (auto& key : instKeys)
+        {
+            ++instPresets;
+            setParam (p, params::id::revOn, 0.0f);   // whatever was there before
+            setParam (p, params::id::dlyMix, 50.0f);
+            differs.clear();
+            const bool ok = p.loadPreset (key, false) && effectsAtDefaults (p, differs) && param (p, params::id::revOn) >= 0.5f
+                            && param (p, params::id::dlyOn) >= 0.5f && ! p.isPresetModified();
+            if (! ok) { allLight = false; bad << key << ": " << differs << " "; }
+        }
+        check (instPresets == (int) p.getLibrary().model()->instruments.size() && instPresets > 0 && allLight,
+               "every instrument preset (" + juce::String (instPresets) + ") loads with reverb and delay on at the light values, not edited", bad);
+        // Edited, then Reset Preset: back to the light values.
+        setParam (p, params::id::revMix, 60.0f);
+        setParam (p, params::id::dlyOn, 0.0f);
+        const bool edited = p.isPresetModified();
+        p.resetPreset();
+        differs.clear();
+        check (edited && effectsAtDefaults (p, differs) && param (p, params::id::dlyOn) >= 0.5f && ! p.isPresetModified(),
+               "effects changed = edited; Reset Preset returns to the light effects", differs);
+
+        // Library presets.
+        juce::String plainKey, ownKey;
+        for (auto& info : pm.all())
+            if (info.source == PresetSource::library) (info.name == "Warm" ? plainKey : ownKey) = info.key;
+        differs.clear();
+        check (plainKey.isNotEmpty() && p.loadPreset (plainKey, false) && effectsAtDefaults (p, differs) && param (p, params::id::revOn) >= 0.5f
+               && std::abs (param (p, params::id::release) - 1.0f) < 1e-3f && ! p.isPresetModified(),
+               "library preset without effect values: its own values + reverb and delay on, light", differs);
+        check (ownKey.isNotEmpty() && p.loadPreset (ownKey, false) && param (p, params::id::revOn) >= 0.5f && std::lround (param (p, params::id::revAlgo)) == 0
+               && std::abs (param (p, params::id::revMix) - 30.0f) < 0.05f && std::abs (param (p, params::id::revLength) - 0.9f) < 1e-3f
+               && param (p, params::id::dlyOn) < 0.5f && std::abs (param (p, params::id::dlyMix) - 35.0f) < 0.05f
+               && std::abs (param (p, params::id::revPredelay) - params::defaults::revPredelay) < 1e-3f && ! p.isPresetModified(),
+               "library preset with its own effect section: exactly its values (delay off as stored), the others at their defaults", fxSummary (p));
+
+        // User preset written before the effects existed (no rev* / dly* in the file).
+        PresetData oldUser;
+        oldUser.name = "Old User";
+        oldUser.instrumentId = id2;
+        oldUser.parameters = { { params::id::attack, 0.1f }, { params::id::release, 0.7f } };
+        const auto oldKey = pm.saveNew (oldUser);
+        differs.clear();
+        check (oldKey.isNotEmpty() && p.loadPreset (oldKey, false) && effectsAtDefaults (p, differs) && param (p, params::id::revOn) >= 0.5f
+               && std::abs (param (p, params::id::attack) - 0.1f) < 1e-3f && ! p.isPresetModified(),
+               "user preset saved before the effects existed: reverb and delay on, light", differs);
+
+        // User preset saved with both effects off: stays off.
+        p.loadPreset ("inst:" + id, false);
+        setParam (p, params::id::revOn, 0.0f);
+        setParam (p, params::id::dlyOn, 0.0f);
+        const auto offKey = p.saveUserPreset ("FX Off", {}, true);
+        p.loadPreset ("inst:" + id2, false);
+        const bool onBetween = param (p, params::id::revOn) >= 0.5f;
+        check (offKey.isNotEmpty() && onBetween && p.loadPreset (offKey, false) && param (p, params::id::revOn) < 0.5f && param (p, params::id::dlyOn) < 0.5f
+               && ! p.isPresetModified(), "user preset saved with the effects off reloads with them off", p.getPresetError());
+        setParam (p, params::id::revOn, 1.0f);
+        p.resetPreset();
+        check (param (p, params::id::revOn) < 0.5f && ! p.isPresetModified(), "and its Reset Preset keeps them off");
+
+        // User preset with its own effect settings: exactly those.
+        p.loadPreset ("inst:" + id, false);
+        setParam (p, params::id::revAlgo, 3.0f);
+        setParam (p, params::id::revMix, 33.0f);
+        setParam (p, params::id::revLength, 3.1f);
+        setParam (p, params::id::revHQ, 0.0f);
+        setParam (p, params::id::dlyFeedback, 41.0f);
+        setParam (p, params::id::dlyMode, 1.0f);
+        setParam (p, params::id::dlyLowCut, 90.0f);
+        const auto custom = effectValues (p);
+        const auto customKey = p.saveUserPreset ("FX Custom", {}, true);
+        p.loadPreset (oldKey, false);
+        differs.clear();
+        check (customKey.isNotEmpty() && p.loadPreset (customKey, false) && sameValues (custom, effectValues (p), differs) && ! p.isPresetModified(),
+               "user preset with custom effect settings reloads exactly them", differs);
+
+        // DAW projects.
+        juce::MemoryBlock withFx;
+        p.getStateInformation (withFx);   // FX Custom: custom effects, both on
+        {
+            SwellKeysProcessor q;
+            q.setStateInformation (withFx.getData(), (int) withFx.getSize());
+            differs.clear();
+            check (sameValues (custom, effectValues (q), differs) && ! q.isPresetModified(), "project with effect values: restores exactly them", differs);
+        }
+        p.loadPreset (offKey, false);
+        juce::MemoryBlock withFxOff;
+        p.getStateInformation (withFxOff);
+        {
+            SwellKeysProcessor q;
+            q.setStateInformation (withFxOff.getData(), (int) withFxOff.getSize());
+            check (param (q, params::id::revOn) < 0.5f && param (q, params::id::dlyOn) < 0.5f && ! q.isPresetModified(),
+                   "project saved with the effects off: restores them off");
+        }
+        // Projects saved before the effects existed (state v2 of phase 3 and v1 of phase 2): no rev* / dly* anywhere.
+        auto withoutEffects = [] (const juce::MemoryBlock& st, int version)
+        {
+            auto xml = juce::AudioProcessor::getXmlFromBinary (st.getData(), (int) st.getSize());
+            for (auto* fxId : params::effectIds)
+                while (auto* e = xml->getChildByAttribute ("id", fxId)) xml->removeChildElement (e, true);
+            auto snap = juce::JSON::parse (xml->getStringAttribute ("presetSnapshot"));
+            if (auto* o = snap.getDynamicObject())
+                for (auto* fxId : params::effectIds) o->removeProperty (fxId);
+            xml->setAttribute ("presetSnapshot", juce::JSON::toString (snap, true));
+            xml->setAttribute ("stateFormatVersion", version);
+            if (version < 2)
+                for (auto* a : { "presetKey", "presetName", "presetFile", "presetSnapshot" }) xml->removeAttribute (a);
+            juce::MemoryBlock mb;
+            juce::AudioProcessor::copyXmlToBinary (*xml, mb);
+            return mb;
+        };
+        p.loadPreset (oldKey, false);   // an untouched preset: the old project is "not edited"
+        juce::MemoryBlock plain;
+        p.getStateInformation (plain);
+        {
+            const auto old2 = withoutEffects (plain, 2);
+            SwellKeysProcessor q;
+            q.loadPreset ("inst:" + id, false);   // an instance with the light effects on, then the project
+            q.setStateInformation (old2.getData(), (int) old2.getSize());
+            const bool off = param (q, params::id::revOn) < 0.5f && param (q, params::id::dlyOn) < 0.5f;
+            check (off && std::abs (param (q, params::id::attack) - 0.1f) < 1e-3f && q.getCurrentPresetKey() == oldKey && ! q.isPresetModified(),
+                   "project (v2) saved before the effects existed: effects off (the mix keeps its sound), its parameters, not edited", fxSummary (q));
+            q.resetPreset();
+            check (param (q, params::id::revOn) < 0.5f && param (q, params::id::dlyOn) < 0.5f && ! q.isPresetModified(),
+                   "its Reset Preset keeps the effects off (what that preset applied then)");
+            q.loadPreset (oldKey, false);
+            check (param (q, params::id::revOn) >= 0.5f && param (q, params::id::dlyOn) >= 0.5f, "clicking the preset again gives the light effects");
+        }
+        {
+            p.loadPreset ("inst:" + id2, false);
+            juce::MemoryBlock st;
+            p.getStateInformation (st);
+            const auto old1 = withoutEffects (st, 1);
+            SwellKeysProcessor q;
+            q.loadPreset ("inst:" + id, false);
+            q.setStateInformation (old1.getData(), (int) old1.getSize());
+            check (param (q, params::id::revOn) < 0.5f && param (q, params::id::dlyOn) < 0.5f && q.getCurrentPresetKey() == "inst:" + id2 && ! q.isPresetModified(),
+                   "project (v1, phase 2): effects off, instrument preset, not edited", fxSummary (q));
+        }
+
+        // How light: measured on a synthetic instrument (the real library below when given).
+        const auto L = measureLight (id);
+        check (isLight (L) && L.peakFx <= L.peakDry * juce::Decibels::decibelsToGain (1.0f), "light effects on the synthetic tone (" + id + ")",
+               L.error.isNotEmpty() ? L.error : L.text());
+
+        p.getPresets().remove (oldKey);
+        p.getPresets().remove (offKey);
+        p.getPresets().remove (customKey);
+    }
+    paths::setSupportFolderOverride (savedSupport);
+    paths::setLibraryRootOverride ({});
+    base.deleteRecursively();
+
+    if (libraryRoot.isDirectory())
+    {
+        // Real instruments: the first-launch instrument, then (full run) the first instrument of every category.
+        paths::setLibraryRootOverride (libraryRoot);
+        juce::StringArray ids;
+        {
+            SwellKeysProcessor p;
+            waitUntil ([&] { return p.getLibrary().hasScanned() && p.getSelectedInstrumentId().isNotEmpty(); }, 60000);
+            ids.add (p.getSelectedInstrumentId());
+            if (! quick)
+            {
+                auto m = p.getLibrary().model();
+                for (auto& c : m->categories)
+                    if (! c.instruments.empty()) ids.addIfNotAlreadyThere (m->instruments[(size_t) c.instruments.front()].id);
+            }
+        }
+        for (int i = 0; i < ids.size(); ++i)
+        {
+            const auto& rid = ids[i];
+            if (rid.isEmpty()) { check (false, "real library: no first-launch instrument"); continue; }
+            const auto L = measureLight (rid);
+            const bool strict = i == 0;
+            const float limit = juce::Decibels::decibelsToGain (-1.0f);
+            check (isLight (L) && peakOk (L, strict), "light effects on a real instrument (" + rid + (strict ? ", first launch" : "") + ")",
+                   (L.error.isNotEmpty() ? L.error : L.text())
+                       + (L.peakDry >= limit ? juce::String (" - the DRY chord already reaches -1 dBFS: instrument level, not the effects") : juce::String()));
+        }
+        paths::setLibraryRootOverride ({});
+    }
+}
 }
 
 void runFxTests (const juce::File& libraryRoot, bool quick)
@@ -1097,4 +1485,5 @@ void runFxTests (const juce::File& libraryRoot, bool quick)
     testChainDynamics();
     testGlidesAndIdleSwitch();
     testProcessor (libraryRoot, quick);
+    testLightDefaults (libraryRoot, quick);
 }

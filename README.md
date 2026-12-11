@@ -44,8 +44,14 @@ Résultats mesurés et défauts corrigés : `Documentation/TEST_REPORT.md`.
   `UserData.json` (dossier de support), partagés par toutes les instances.
 - Charger un preset règle **tous** les paramètres (valeur du preset, sinon valeur par défaut) comme des gestes
   d'automation. Un preset dont l'instrument manque applique ses réglages, reste muet et l'affiche.
+- Reverb et Delay sont **allumés en léger par défaut** : tout preset qui ne stocke pas ses propres effets (presets
+  d'instrument, `.skpreset` de bibliothèque sans effets, anciens presets utilisateur) et toute nouvelle instance les
+  chargent (Reverb Hall HQ 16 %, 1,8 s ; Delay 1/8D synchro, feedback 20 %, mix 9 %, Ping-Pong). Ils ajoutent
+  environ −14 dB d'énergie sous le signal sec pendant la note (mesuré sur les instruments réels, voir
+  `Documentation/TEST_REPORT.md`). Un preset enregistré avec ses effets (éteints compris) garde ses valeurs.
 - Projet DAW (état v2) : paramètres du projet (jamais remplacés par ceux du preset), clé, nom et valeurs du preset
-  (pour « EDITED » et Reset). Les projets de la phase 2 (v1) sont migrés vers le preset de leur instrument.
+  (pour « EDITED » et Reset). Les projets de la phase 2 (v1) sont migrés vers le preset de leur instrument. Un projet
+  enregistré avant l'arrivée des effets les rouvre éteints (le mix ne change pas).
 
 ## La bibliothèque
 
