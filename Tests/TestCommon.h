@@ -27,3 +27,4 @@ void runPresetTests (const juce::File& libraryRoot, bool quick);     // Tests/Pr
 void runLibraryTests (const juce::File& libraryRoot, bool quick);    // Tests/LibraryTests.cpp
 void runStreamingTests (const juce::File& libraryRoot, bool quick);  // Tests/StreamingTests.cpp
 void runFxTests (const juce::File& libraryRoot, bool quick);        // Tests/FxTests.cpp (reverb, delay)
+void runIllustrationTests (const juce::File& libraryRoot, bool quick);   // Tests/IllustrationTests.cpp (artwork, banner)

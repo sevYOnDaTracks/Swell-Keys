@@ -19,6 +19,7 @@ const char* viewName (PresetManager::View v)
 }
 
 constexpr int kStarWidth = 30;
+constexpr float kThumbFocusY = 0.45f, kThumbZoom = 1.4f;   // category thumbnails: closer on the instrument
 const juce::String kUncategorised ("Uncategorised");
 }
 
@@ -243,7 +244,7 @@ void BrowserPanel::rebuildRows()
     for (auto* p : result)
     {
         Entry e;
-        e.key = p->key; e.name = p->name; e.category = p->categoryDisplay; e.instrumentId = p->instrumentId;
+        e.key = p->key; e.name = p->name; e.category = p->categoryDisplay; e.categoryFolder = p->categoryFolder; e.instrumentId = p->instrumentId;
         e.description = p->description; e.tags = p->tags; e.source = p->source; e.file = p->file; e.available = p->instrumentAvailable;
         entries.push_back (std::move (e));
     }
@@ -267,19 +268,56 @@ void BrowserPanel::rebuildRows()
                 if ((c.isEmpty() ? kUncategorised : c).equalsIgnoreCase (cat)) members.push_back (i);
             }
             if (members.empty()) continue;
-            rows.push_back ({ true, cat, (int) members.size(), -1 });
+            // Thumbnail: the category's illustration (its folder name, then its display name), scaled now so that
+            // painting the list only draws it.
+            const auto thumb = art->findCategory (entries[(size_t) members.front()].categoryFolder, cat);
+            if (thumb.isNotEmpty())
+            {
+                const auto t = thumbnailArea (list.getRowHeight());
+                const float sc = pixelScale();
+                art->getCover (thumb, juce::roundToInt (t.getWidth() * sc), juce::roundToInt (t.getHeight() * sc), 0.5f, kThumbFocusY, kThumbZoom);
+            }
+            rows.push_back ({ true, cat, (int) members.size(), -1, thumb });
             for (int i : members) groupedOrder.push_back (entries[(size_t) i]);
             if (collapsed.count (cat) > 0) continue;
-            for (int i : members) rows.push_back ({ false, cat, 0, i });
+            for (int i : members) rows.push_back ({ false, cat, 0, i, {} });
         }
     }
     else
-        for (int i = 0; i < (int) entries.size(); ++i) rows.push_back ({ false, entries[(size_t) i].category, 0, i });
+        for (int i = 0; i < (int) entries.size(); ++i) rows.push_back ({ false, entries[(size_t) i].category, 0, i, {} });
 
     list.updateContent();
     list.repaint();
     repaint (countArea);
     repaint();
+}
+
+juce::Rectangle<float> BrowserPanel::thumbnailArea (int rowHeight) const
+{
+    return { 22.0f, 4.0f, 46.0f, (float) rowHeight - 8.0f };
+}
+
+float BrowserPanel::pixelScale() const
+{
+    float s = juce::Component::getApproximateScaleFactorForComponent (const_cast<BrowserPanel*> (this));
+    if (isShowing())
+        if (auto* d = juce::Desktop::getInstance().getDisplays().getDisplayForRect (getScreenBounds()))
+            s *= (float) d->scale;
+    return s;
+}
+
+juce::String BrowserPanel::headerIllustration (const juce::String& categoryDisplay) const
+{
+    for (auto& r : rows) if (r.header && r.category == categoryDisplay) return r.art;
+    return {};
+}
+
+void BrowserPanel::collapseAllGroups (bool collapse)
+{
+    collapsed.clear();
+    if (collapse)
+        for (auto& r : rows) if (r.header) collapsed.insert (r.category);
+    rebuildRows();
 }
 
 int BrowserPanel::rowForKey (const juce::String& key) const
@@ -486,8 +524,30 @@ void BrowserPanel::paintListBoxItem (int row, juce::Graphics& g, int w, int h, b
         else      tri.addTriangle (cx - 2, cy - 4, cx - 2, cy + 4, cx + 3, cy);
         g.setColour (colours::champagne);
         g.fillPath (tri);
+        float textX = 24.0f;
+        if (rw.art.isNotEmpty())
+        {
+            // Small rounded thumbnail of the category's illustration (normally a cache hit: made in rebuildRows).
+            const auto t = thumbnailArea (h);
+            const float sc = g.getInternalContext().getPhysicalPixelScaleFactor();
+            const auto img = art->getCover (rw.art, juce::roundToInt (t.getWidth() * sc), juce::roundToInt (t.getHeight() * sc), 0.5f, kThumbFocusY, kThumbZoom);
+            if (img.isValid())
+            {
+                juce::Path clip;
+                clip.addRoundedRectangle (t, 4.0f);
+                {
+                    juce::Graphics::ScopedSaveState ss (g);
+                    g.reduceClipRegion (clip);
+                    g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+                    g.drawImage (img, t, juce::RectanglePlacement::stretchToFit);
+                }
+                g.setColour (colours::champagne.withAlpha (open ? 0.45f : 0.25f));
+                g.strokePath (clip, juce::PathStrokeType (1.0f));
+                textX = t.getRight() + 10.0f;
+            }
+        }
         g.setColour (colours::text);
-        drawSpacedText (g, rw.category.toUpperCase(), { 24.0f, 0.0f, (float) w - 70.0f, (float) h }, uiFont (13.5f, true), 0.14f, juce::Justification::centredLeft);
+        drawSpacedText (g, rw.category.toUpperCase(), { textX, 0.0f, (float) w - textX - 46.0f, (float) h }, uiFont (13.5f, true), 0.14f, juce::Justification::centredLeft);
         g.setColour (colours::textDim);
         g.setFont (uiFont (12.5f));
         g.drawText (juce::String (rw.count), w - 44, 0, 34, h, juce::Justification::centredRight);

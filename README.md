@@ -21,7 +21,8 @@ Autres outils (dans `build/…_artefacts/Release/`) :
 
 - `SwellKeysTests <bibliothèque> [--quick] [--report fichier.md]` — tests du moteur (synthétiques + vraie bibliothèque).
 - `SwellKeysTests <bibliothèque> --screenshots Tests/out/screenshots` — captures PNG 1440×810 de l'interface (vue
-  principale, favoris, recherche, Library & Settings, fenêtre Save As) avec la vraie bibliothèque ; presets et
+  principale, favoris, recherche, Library & Settings, fenêtre Save As, `art-*.png` : chaque illustration dans le
+  bandeau et les vignettes du navigateur) avec la vraie bibliothèque ; presets et
   réglages dans des dossiers temporaires.
 - `SwellKeysHostTest <Swell Keys.vst3> [<Swell Keys.component>]` — charge le VST3 et l'AU installés comme un DAW.
 - `SwellKeysRender <bibliothèque> <dossier> [filtre] [fréquence]` — joue une phrase sur chaque instrument (WAV 24 bits) + capture de l'interface.
@@ -63,6 +64,22 @@ Résultats mesurés et défauts corrigés : `Documentation/TEST_REPORT.md`.
 - Rapport de mapping : Library & Settings → Write Mapping Report, ou `Documentation/MAPPING_REPORT.md`.
 - Guide pour ajouter des instruments : `Documentation/ADDING_INSTRUMENTS.md`.
 
+## Illustrations
+
+- Le bandeau de l'instrument (au-dessus de Delay / Reverb) affiche l'illustration du preset en cours, et chaque
+  catégorie du navigateur une vignette. Sans image : le bandeau vectoriel habituel.
+- Images intégrées au plugin : `Resources/Illustrations/*.jpg` (JPEG 1280 px, compilés par `juce_add_binary_data` ; une
+  nouvelle image est prise au build suivant). Les originaux PNG restent dans `Assets/Illustrations/` (non versionnés).
+- Trouvées **par leur nom**, sans liste dans le code (casse, accents et espaces ignorés) :
+  - `<dossier de catégorie> - <nom de l'instrument>.jpg` : image d'un instrument (`Keys - Classic Rhodes.jpg`) ;
+  - `Category - <dossier de catégorie>.jpg` : image de toute la catégorie (`Category - Piano.jpg`).
+  Ordre : champ `illustration` du preset s'il nomme une image, puis l'instrument (nom affiché, puis nom du dossier),
+  puis la catégorie (nom du dossier, puis nom affiché), sinon aucune.
+- **Ajouter ou remplacer une image sans recompiler** : la déposer (jpg, jpeg ou png, mêmes noms) dans
+  `~/Music/Swell Audio/Swell Keys/Illustrations/`. Une image de ce dossier remplace l'image intégrée du même nom ;
+  le dossier est relu à l'ouverture de la fenêtre puis toutes les 2 secondes (rien à redémarrer).
+- Décodage à la première utilisation, versions mises à l'échelle en cache : le dessin de l'interface ne décode rien.
+
 ## Architecture
 
 ```
@@ -77,7 +94,7 @@ Source/
   Engine/Streaming     DiskStreamer (lecture disque des longs samples, rendu hors ligne exact)
   Parameters/          paramètres automatisables à identifiants stables
   UI/                  thème Swell Keys (LookAndFeel), navigateur de presets, page Library & Settings, fenêtres
-                       asynchrones (aucune boucle modale), clavier, vu-mètre
+                       asynchrones (aucune boucle modale), clavier, vu-mètre, Illustrations (images par nom + cache)
   Licence/             module de licence commun Swell (Ed25519)
 ```
 
@@ -94,7 +111,7 @@ Identifiants : fabricant `Swel`, plugin `Skys`, bundle `fr.swell-audio.keys`, li
 | 1 Audit | machine, bibliothèque, licences, risques (`Documentation/AUDIT.md`) | fait |
 | 2 Premier instrument | moteur multisample, MIDI, polyphonie, ADSR, sustain, VST3/AU/Standalone | fait |
 | 3 Bibliothèque complète | presets JSON, favoris, récents, tags, import, streaming si besoin | fait |
-| 4 Interface principale | 6 pages, illustrations, réglages d'échelle, roues pitch/mod | à faire |
+| 4 Interface principale | 6 pages, illustrations, réglages d'échelle, roues pitch/mod | en cours : illustrations faites (bandeau, vignettes) |
 | 5 Reverse | sample reverse / ping-pong, tempo reverse FX, reverse reverb | à faire |
 | 6 Effets | rack de 15 effets | en cours : Delay et Reverb faits (`Source/Engine/Effects`) |
 | 7 Sound design | macro SWELL, matrice de modulation, LFO, contrôles par catégorie | à faire |

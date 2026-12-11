@@ -56,6 +56,13 @@ juce_add_binary_data(SwellKeysAssets SOURCES
     Assets/Branding/swell_mark.png
     Assets/Metadata/display_names.json)
 
+# Instrument artwork: every image of Resources/Illustrations (found by name at run time, see Source/UI/Illustrations.h:
+# "Category - <category folder>.jpg", "<category folder> - <instrument name>.jpg"). A new image is picked up by the next build.
+file(GLOB SWELL_ILLUSTRATIONS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Resources/Illustrations/*.jpg"
+                                                "${CMAKE_CURRENT_SOURCE_DIR}/Resources/Illustrations/*.png")
+list(SORT SWELL_ILLUSTRATIONS)
+juce_add_binary_data(SwellKeysIllustrations HEADER_NAME IllustrationData.h NAMESPACE IllustrationData SOURCES ${SWELL_ILLUSTRATIONS})
+
 juce_add_plugin(SwellKeys
     COMPANY_NAME "Swell Audio"
     COMPANY_WEBSITE "https://swell-audio.fr"
@@ -101,6 +108,7 @@ set(SWELL_KEYS_SOURCES
     Source/Library/PresetManager/UserData.cpp
     Source/Library/PresetManager/PresetManager.cpp
     Source/UI/Theme/SwellKeysLook.cpp
+    Source/UI/Illustrations.cpp
     Source/UI/Components/Knob.cpp
     Source/UI/Components/EffectsPanel.cpp
     Source/UI/Components/KeyboardPanel.cpp
@@ -120,17 +128,17 @@ target_compile_definitions(SwellKeys PUBLIC
     JUCE_REPORT_APP_USAGE=0
     SWELL_KEYS_VERSION="${PROJECT_VERSION}")
 target_link_libraries(SwellKeys
-    PRIVATE SwellKeysAssets monocypher juce::juce_audio_utils juce::juce_dsp juce::juce_cryptography
+    PRIVATE SwellKeysAssets SwellKeysIllustrations monocypher juce::juce_audio_utils juce::juce_dsp juce::juce_cryptography
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags juce::juce_recommended_warning_flags)
 
 if(SWELL_BUILD_TESTS)
     enable_testing()
     # Offline engine tests: library scan, mapping, voices, sustain, stealing, state, renders.
     juce_add_console_app(SwellKeysTests PRODUCT_NAME "SwellKeysTests")
-    target_sources(SwellKeysTests PRIVATE Tests/EngineTests.cpp Tests/PresetTests.cpp Tests/LibraryTests.cpp Tests/StreamingTests.cpp Tests/FxTests.cpp)
+    target_sources(SwellKeysTests PRIVATE Tests/EngineTests.cpp Tests/PresetTests.cpp Tests/LibraryTests.cpp Tests/StreamingTests.cpp Tests/FxTests.cpp Tests/IllustrationTests.cpp)
     target_include_directories(SwellKeysTests PRIVATE "${SWELL_JUCE_DIR}/modules")
     target_compile_definitions(SwellKeysTests PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1)
-    target_link_libraries(SwellKeysTests PRIVATE SwellKeys SwellKeysAssets)
+    target_link_libraries(SwellKeysTests PRIVATE SwellKeys SwellKeysAssets SwellKeysIllustrations)
     add_test(NAME SwellKeysEngine COMMAND SwellKeysTests)
 
     # Host test: loads the built VST3 / AU like a DAW, plays MIDI, checks the audio and the state round trip.
@@ -145,5 +153,5 @@ if(SWELL_BUILD_TESTS)
     target_sources(SwellKeysRender PRIVATE Tools/Render.cpp)
     target_include_directories(SwellKeysRender PRIVATE "${SWELL_JUCE_DIR}/modules")
     target_compile_definitions(SwellKeysRender PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1)
-    target_link_libraries(SwellKeysRender PRIVATE SwellKeys SwellKeysAssets)
+    target_link_libraries(SwellKeysRender PRIVATE SwellKeys SwellKeysAssets SwellKeysIllustrations)
 endif()

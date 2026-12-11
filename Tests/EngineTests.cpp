@@ -1527,6 +1527,45 @@ static void takeScreenshots (const juce::File& root, const juce::File& outDir)
     snapshot (*ed, outDir.getChildFile ("browser-search.png"));
     se->getBrowser().setSearchText ({});
 
+    // Artwork: every illustration in the banner (each instrument with its own image, then one instrument per category
+    // that only has the category's image), and the browser's category thumbnails. Names come from the library.
+    {
+        ui::Illustrations art;
+        auto model = p.getLibrary().model();
+        std::vector<std::pair<juce::String, juce::String>> shots;   // preset key, file name
+        juce::StringArray categoriesDone;
+        for (auto idx : model->browseOrder())
+        {
+            const auto& inst = model->instruments[(size_t) idx];
+            ui::Illustrations::Subject subject;
+            subject.categoryFolder = inst.categoryFolder; subject.categoryDisplay = inst.categoryDisplay;
+            subject.instrumentName = inst.displayName; subject.instrumentFolder = inst.folderName;
+            const auto key = art.find (subject);
+            const auto* entry = art.entry (key);
+            if (entry == nullptr) continue;
+            if (! entry->isCategory)
+                shots.push_back ({ "inst:" + inst.id, "art-" + juce::File::createLegalFileName (inst.categoryFolder + " - " + inst.displayName) + ".png" });
+            else if (! categoriesDone.contains (inst.categoryFolder))
+            {
+                categoriesDone.add (inst.categoryFolder);
+                shots.push_back ({ "inst:" + inst.id, "art-category-" + juce::File::createLegalFileName (inst.categoryFolder) + ".png" });
+            }
+        }
+        se->getBrowser().setView (PresetManager::View::library);
+        for (auto& [key, file] : shots)
+        {
+            p.loadPreset (key);
+            se->refreshNow();
+            waitFor ([&] { return ! p.isLoading(); }, 60000);
+            pumpMessages (300);
+            snapshot (*ed, outDir.getChildFile (file));
+        }
+        se->getBrowser().collapseAllGroups (true);
+        pumpMessages (100);
+        snapshot (*ed, outDir.getChildFile ("art-browser.png"));
+        se->getBrowser().collapseAllGroups (false);
+    }
+
     se->showLibraryPage (true);
     pumpMessages (500);
     snapshot (*ed, outDir.getChildFile ("library-settings.png"));
@@ -1585,6 +1624,10 @@ int main (int argc, char* argv[])
     juce::SharedResourcePointer<PresetManager> sharedPresets;
     sharedPresets->setUserPresetFolderOverride (userPresets);
     sharedPresets->setMoveToTrash (false);
+    // Illustrations: the user's folder (~/Music/Swell Audio/Swell Keys/Illustrations) is never read by the tests.
+    auto userArt = testTempFolder().getChildFile ("swellkeys-test-illustrations");
+    userArt.deleteRecursively();
+    ui::Illustrations::setUserFolderOverride (userArt);
 
     if (screenshotPath.isNotEmpty())
     {
@@ -1623,6 +1666,7 @@ int main (int argc, char* argv[])
         runLibraryTests (libraryOrNone, quick);
         runStreamingTests (libraryOrNone, quick);
         runFxTests (libraryOrNone, quick);
+        runIllustrationTests (libraryOrNone, quick);
         paths::setLibraryRootOverride ({});
     }
     testPresetsInProcessor();
