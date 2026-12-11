@@ -8,3 +8,4 @@ cmake-build-*/
 third_party/JUCE
 Tests/out/
 Release/
+.claude/
