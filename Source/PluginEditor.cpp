@@ -22,9 +22,7 @@ SwellKeysEditor::SwellKeysEditor (SwellKeysProcessor& p)
       fxRack (p),
       browser (presets),
       libraryPage (p.getLibrary(), presets),
-      reversePage (p),
       moduleEditor (p),
-      playbackMode (*p.apvts.getParameter (params::id::rvsMode), { "Forward", "Reverse", "Ping-Pong" }),
       keyboard (p.keyboardState)
 {
     setLookAndFeel (&look);
@@ -33,21 +31,14 @@ SwellKeysEditor::SwellKeysEditor (SwellKeysProcessor& p)
     addAndMakeVisible (content);
     for (auto* c : std::initializer_list<juce::Component*> { &prevButton, &nextButton, &randomButton, &favouriteButton, &saveButton, &gearButton,
                                                               &volume, &attack, &decay, &sustain, &release, &velocity, &transpose, &fine, &bend,
-                                                              &linButton, &expButton, &polyphonyBox, &fxRack, &browser, &keyboard, &meter,
-                                                              &pageTabs, &playbackMode, &openReverseButton })
+                                                              &linButton, &expButton, &polyphonyBox, &fxRack, &browser, &keyboard, &meter })
         content.addAndMakeVisible (c);
-    content.addChildComponent (reversePage);
     content.addChildComponent (moduleEditor);
     content.addChildComponent (libraryPage);
 
-    // Pages and the FX rack (Documentation/PHASE5_DESIGN.md §6).
-    pageTabs.onTabClicked = [this] (int t) { showPage (t == 1 ? Page::reverse : Page::instrument); };
+    // The FX rack (Documentation/PHASE5_DESIGN.md §6.2): a click on a module's name opens its detail editor.
     fxRack.onExpand = [this] (const juce::String& id) { openModuleEditor (id); };
     moduleEditor.onClose = [this] { content.repaint (stageArea.getUnion (fxArea)); };
-    playbackMode.setTooltip ("Sample playback: Forward (as recorded), Reverse (each note swells backwards into its attack) or Ping-Pong "
-                             "(backwards into the attack, then forwards). More on the Reverse page.");
-    openReverseButton.setClickingTogglesState (false);
-    openReverseButton.onClick = [this] { showPage (Page::reverse); reversePage.highlight (ReversePage::Section::sample); };
 
     prevButton.onClick = [this] { stepPreset (-1); };
     nextButton.onClick = [this] { stepPreset (+1); };
@@ -150,36 +141,13 @@ void SwellKeysEditor::showLibraryPage (bool shouldShow)
     content.repaint();
 }
 
-void SwellKeysEditor::showPage (Page p)
-{
-    page = p;
-    const bool inst = p == Page::instrument;
-    if (! inst) moduleEditor.close();
-    for (auto* c : std::initializer_list<juce::Component*> { &fxRack, &playbackMode, &openReverseButton, &attack, &decay, &sustain, &release, &velocity,
-                                                              &transpose, &fine, &bend, &linButton, &expButton, &polyphonyBox })
-        c->setVisible (inst);
-    reversePage.setVisible (! inst);
-    pageTabs.setCurrentTab (inst ? 0 : 1);
-    if (inst) fxRack.refresh();
-    else reversePage.refresh();
-    if (libraryPage.isVisible()) libraryPage.toFront (false);
-    content.repaint();
-}
-
 void SwellKeysEditor::openModuleEditor (const juce::String& moduleId)
 {
-    if (moduleId == "tempoReverse" || moduleId == "reverseReverb")
-    {
-        showPage (Page::reverse);
-        reversePage.highlight (moduleId == "tempoReverse" ? ReversePage::Section::tempo : ReversePage::Section::reverb);
-        return;
-    }
     if (moduleEditor.isOpen() && moduleEditor.getModuleId() == moduleId)   // a second click closes it
     {
         moduleEditor.close();
         return;
     }
-    if (page != Page::instrument) showPage (Page::instrument);
     if (moduleEditor.open (moduleId) && libraryPage.isVisible()) libraryPage.toFront (false);
 }
 
@@ -209,29 +177,14 @@ void SwellKeysEditor::layoutContent()
     r.reduce (20, 10);
     auto left = r.removeFromLeft (300);
     r.removeFromLeft (16);
-    // Content region (x 336-1420): page tabs, then the page body (y 126-580).
-    contentArea = r;
-    tabsArea = r.removeFromTop (32);
-    r.removeFromTop (8);
-    pageTabs.setBounds (tabsArea);
-    reversePage.setBounds (r);
     rightArea = r.removeFromRight (330);
     r.removeFromRight (16);
-    // Instrument page, centre column: the instrument's banner, the FX rack under it.
+    // Centre column: the instrument's banner, the FX rack under it; a module's detail editor covers both.
     moduleEditor.setBounds (r);
     stageArea = r.removeFromTop (200);
     r.removeFromTop (10);
     fxArea = r;
     fxRack.setBounds (fxArea);
-
-    // Quick Reverse access: a glass pill at the top right of the banner (PLAYBACK  Forward | Reverse | Ping-Pong  [open]).
-    {
-        const int labelW = (int) std::ceil (spacedTextWidth ("PLAYBACK", uiFont (12.0f, true), 0.2f));
-        const int w = 12 + labelW + 10 + 3 * 76 + 8 + 24 + 8;
-        playbackPill = { stageArea.getRight() - 14 - w, stageArea.getY() + 14, w, 40 };
-        playbackMode.setBounds (playbackPill.getX() + 12 + labelW + 10, playbackPill.getY() + 6, 3 * 76, 28);
-        openReverseButton.setBounds (playbackMode.getRight() + 8, playbackPill.getCentreY() - 12, 24, 24);
-    }
     pageArea = juce::Rectangle<int> (20, headerArea.getBottom() + 10, designWidth - 40, statusArea.getY() - headerArea.getBottom() - 14);
 
     browser.setBounds (left);
@@ -252,7 +205,7 @@ void SwellKeysEditor::layoutContent()
     meter.setBounds (headerArea.getRight() - 42, 14, 14, 48);
 
     // Right panel: envelope + performance controls.
-    auto rp = rightArea.reduced (18, 34);
+    auto rp = rightArea.reduced (18, 52);
     auto row1 = rp.removeFromTop (118);
     const int kw = row1.getWidth() / 4;
     for (auto* k : { &attack, &decay, &sustain, &release }) k->setBounds (row1.removeFromLeft (kw).reduced (2, 0));
@@ -349,15 +302,9 @@ void SwellKeysEditor::paintContent (juce::Graphics& g)
         g.fillRect (bar.withWidth (bar.getWidth() * juce::jlimit (0.0f, 1.0f, proc.getLoadProgress())));
     }
 
-    if (page == Page::instrument)
-    {
-        paintStage (g);
-        paintPlaybackPill (g);
-    }
+    paintStage (g);
 
-    // Right panel (Instrument page; the Reverse page covers it).
-    if (page == Page::instrument)
-    {
+    // Right panel.
     auto rp = rightArea.toFloat();
     g.setColour (colours::panel);
     g.fillRoundedRectangle (rp, 12.0f);
@@ -368,7 +315,6 @@ void SwellKeysEditor::paintContent (juce::Graphics& g)
     drawSpacedText (g, "PLAYING", { rp.getX() + 22.0f, (float) velocity.getY() - 44.0f, 200.0f, 30.0f }, uiFont (12.5f, true), 0.2f, juce::Justification::centredLeft);
     g.setColour (colours::border.withAlpha (0.6f));
     g.drawHorizontalLine (velocity.getY() - 52, rp.getX() + 18.0f, rp.getRight() - 18.0f);
-    }
 
     // Keyboard frame + wheels area.
     g.setColour (colours::panel);
@@ -525,7 +471,6 @@ void SwellKeysEditor::paintStage (juce::Graphics& g)
         }
         g.setColour (colours::champagne);
         drawSpacedText (g, instCategory.toUpperCase(), { st.getX(), top + 12.0f, st.getWidth(), 18.0f }, uiFont (12.5f, true), 0.25f, juce::Justification::centred);
-        paintModeBadge (g, st.getCentreX() + spacedTextWidth (instCategory.toUpperCase(), uiFont (12.5f, true), 0.25f) * 0.5f + 12.0f, top + 21.0f);
         g.setColour (colours::text);
         drawSpacedText (g, instName, { st.getX() + 20.0f, top + 28.0f, st.getWidth() - 40.0f, 44.0f }, displayFont (34.0f), 0.01f, juce::Justification::centred);
         const auto details = juce::Rectangle<float> (st.getX() + 24.0f, top + 74.0f, st.getWidth() - 48.0f, st.getBottom() - top - 78.0f).toNearestInt();
@@ -602,7 +547,6 @@ void SwellKeysEditor::paintStage (juce::Graphics& g)
     float y = st.getY() + juce::jmax (14.0f, (st.getHeight() - blockH) * 0.5f);
     g.setColour (colours::champagne);
     drawSpacedText (g, instCategory.toUpperCase(), { tx, y, tw, 18.0f }, uiFont (12.5f, true), 0.25f, juce::Justification::centredLeft);
-    paintModeBadge (g, tx + spacedTextWidth (instCategory.toUpperCase(), uiFont (12.5f, true), 0.25f) + (instCategory.isEmpty() ? 0.0f : 12.0f), y + 9.0f);
     y += 24.0f;
     g.setColour (colours::text);
     const auto titleFont = displayFont (instName.length() > 18 ? 32.0f : 38.0f);
@@ -615,46 +559,6 @@ void SwellKeysEditor::paintStage (juce::Graphics& g)
     g.setColour (err.isNotEmpty() ? colours::danger : colours::text.withAlpha (0.62f));
     g.drawFittedText (err.isNotEmpty() ? err : instDetails, juce::Rectangle<float> (tx, y, tw, st.getBottom() - y - 10.0f).toNearestInt(),
                       juce::Justification::topLeft, 3, 1.0f);
-}
-
-void SwellKeysEditor::paintModeBadge (juce::Graphics& g, float x, float centreY)
-{
-    // Sample Reverse is on: REVERSE / PING-PONG next to the instrument's category.
-    const auto mode = reverse::modeFromIndex ((int) std::lround (proc.apvts.getRawParameterValue (params::id::rvsMode)->load()));
-    if (mode == reverse::Mode::forward) return;
-    const juce::String text = juce::String (reverse::modeName (mode)).toUpperCase();
-    const auto f = uiFont (11.0f, true);
-    const float w = spacedTextWidth (text, f, 0.2f) + 30.0f;
-    const auto b = juce::Rectangle<float> (w, 20.0f).withPosition (x, centreY - 10.0f);
-    g.setColour (colours::champagne.withAlpha (0.18f));
-    g.fillRoundedRectangle (b, 10.0f);
-    g.setColour (colours::champagne.withAlpha (0.85f));
-    g.drawRoundedRectangle (b.reduced (0.5f), 10.0f, 1.0f);
-    juce::Path arrow;   // a small "backwards" arrow
-    arrow.addArrow ({ b.getX() + 13.0f, b.getCentreY(), b.getX() + 6.0f, b.getCentreY() }, 1.2f, 5.0f, 4.0f);
-    g.setColour (colours::glow);
-    g.fillPath (arrow);
-    drawSpacedText (g, text, b.withTrimmedLeft (14.0f), f, 0.2f, juce::Justification::centred);
-}
-
-void SwellKeysEditor::paintPlaybackPill (juce::Graphics& g)
-{
-    // Dark glass pill over the banner's picture: PLAYBACK  [Forward | Reverse | Ping-Pong]  [open the Reverse page].
-    const auto b = playbackPill.toFloat();
-    g.setColour (juce::Colour (0xff09090a).withAlpha (0.55f));
-    g.fillRoundedRectangle (b, b.getHeight() * 0.5f);
-    g.setColour (colours::champagne.withAlpha (0.28f));
-    g.drawRoundedRectangle (b.reduced (0.5f), b.getHeight() * 0.5f, 1.0f);
-    g.setColour (colours::champagne);
-    drawSpacedText (g, "PLAYBACK", { b.getX() + 12.0f, b.getY(), (float) playbackMode.getX() - b.getX() - 12.0f, b.getHeight() }, uiFont (12.0f, true), 0.2f,
-                    juce::Justification::centredLeft);
-    if (proc.isReverseResidencyPending())
-    {
-        g.setColour (colours::glow);
-        g.setFont (uiFont (12.0f, true));
-        g.drawText (juce::String ("Preparing reverse") + juce::String (juce::CharPointer_UTF8 ("\xe2\x80\xa6")),
-                    juce::Rectangle<float> (b.getX(), b.getBottom() + 4.0f, b.getWidth() - 10.0f, 16.0f), juce::Justification::centredRight, false);
-    }
 }
 
 void SwellKeysEditor::refreshInstrumentInfo()
@@ -832,15 +736,6 @@ void SwellKeysEditor::timerCallback()
     auto inst = proc.getLoadedInstrument();
     if (inst != nullptr && inst->id == proc.getSelectedInstrumentId())
         keyboard.setPlayableRange (juce::jmax (0, inst->lowestRoot - 24), juce::jmin (127, inst->highestRoot + 24));
-    // Banner: REVERSE badge and "Preparing reverse..." follow the parameter and the processor.
-    const int modeNow = (int) std::lround (proc.apvts.getRawParameterValue (params::id::rvsMode)->load());
-    const bool preparing = proc.isReverseResidencyPending();
-    if (modeNow != shownMode || preparing != shownPreparing)
-    {
-        shownMode = modeNow;
-        shownPreparing = preparing;
-        content.repaint (stageArea);
-    }
     const bool expCurve = proc.apvts.getRawParameterValue (params::id::envCurve)->load() >= 0.5f;
     linButton.setToggleState (! expCurve, juce::dontSendNotification);
     expButton.setToggleState (expCurve, juce::dontSendNotification);

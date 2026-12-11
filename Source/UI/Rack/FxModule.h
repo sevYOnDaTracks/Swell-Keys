@@ -8,17 +8,17 @@ class PowerButton;
 // One module of the FX rack (Documentation/PHASE5_DESIGN.md §6.2): a dark rounded card with a 36 px header (power,
 // spaced-caps name, expand chevron, a dot lit while the effect's tail rings, optional pills or badges on the right)
 // and its essential controls, each labelled under it. A module that is off is dimmed but stays usable. Right-click on
-// the header: "Reset module". A click on the name or the chevron expands it (detail editor or Reverse page).
-// Phase 6 adds modules to the same strip: derive, return preferredWidth(), lay the body out in layoutBody().
+// the header: "Reset module". A click on the name or the chevron opens its detail editor.
+// Later modules join the same strip: derive, return preferredWidth(), lay the body out in layoutBody().
 class FxModule : public juce::Component, public juce::SettableTooltipClient
 {
 public:
     FxModule (const juce::String& moduleId, const juce::String& title);
     ~FxModule() override;
 
-    const juce::String& getModuleId() const noexcept { return moduleId; }   // "tempoReverse", "delay", "reverseReverb", "reverb"...
+    const juce::String& getModuleId() const noexcept { return moduleId; }   // "delay", "reverb"
     const juce::String& getTitle() const noexcept { return title; }
-    virtual int preferredWidth() const = 0;                                 // in design units (the rack height is fixed)
+    virtual int preferredWidth() const = 0;                                 // minimum width in design units (the rack height is fixed)
     int getChainPosition() const noexcept { return chainPosition; }
     void setChainPosition (int p) noexcept { chainPosition = p; }
 

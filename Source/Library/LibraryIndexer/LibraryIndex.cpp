@@ -59,8 +59,6 @@ juce::var LibraryIndex::analysisToVar (const SampleAnalysis& a)
     o->setProperty ("conf", a.pitchConfidence);
     o->setProperty ("cents", a.centsFromRoot);
     o->setProperty ("oct", a.octaveOffset);
-    // Additive key (phase 5): the format version stays 1, older builds ignore it. Absent while unknown.
-    if (a.usefulEndFrame > 0) o->setProperty ("uend", a.usefulEndFrame);
     return o;
 }
 
@@ -72,7 +70,6 @@ SampleAnalysis LibraryIndex::analysisFromVar (const juce::var& v)
     a.onsetFrame = (juce::int64) v["onset"]; a.peakDb = v["peakDb"]; a.attackRmsDb = v["rmsDb"];
     a.tailEndFrame = (juce::int64) v["tail"]; a.detectedHz = v["hz"]; a.pitchConfidence = v["conf"];
     a.centsFromRoot = v["cents"]; a.octaveOffset = v["oct"];
-    a.usefulEndFrame = v.hasProperty ("uend") ? juce::jmax<juce::int64> (0, (juce::int64) v["uend"]) : 0;   // 0 = unknown
     return a;
 }
 

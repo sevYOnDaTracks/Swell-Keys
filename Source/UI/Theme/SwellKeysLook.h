@@ -15,10 +15,6 @@ inline const juce::Colour glow       { 0xfff1d49e };
 inline const juce::Colour text       { 0xfff4f2ed };
 inline const juce::Colour textDim    { 0xff95999f };
 inline const juce::Colour danger     { 0xffd9715f };
-// Keys metal family: accents of the three Reverse sections (Sample / Tempo / Reverse Reverb).
-inline const juce::Colour sampleAccent { 0xffd6b77d };   // champagne
-inline const juce::Colour tempoAccent  { 0xffc98f6b };   // copper
-inline const juce::Colour reverbAccent { 0xffb9c2c9 };   // platinum
 }
 
 // Text fonts: the embedded Geist typeface (Regular / SemiBold), identical on macOS and Windows.
@@ -26,8 +22,8 @@ juce::Font uiFont (float height, bool bold = false);
 juce::Font displayFont (float height, bool semibold = false);   // headings and the wordmark
 
 void drawSpacedText (juce::Graphics&, const juce::String&, juce::Rectangle<float>, juce::Font, float kerning, juce::Justification);
-// Tracking only on all-caps labels (SYNC, 1/4, REVERSE): 'kerning' for those, 0 for sentence or mixed case ("Loop",
-// "Ping-Pong", "1 Bar"), which looks cheap when spaced out. For labels whose text is not known at the call site.
+// Tracking only on all-caps labels (SYNC, HQ, DELAY): 'kerning' for those, 0 for sentence or mixed case ("Free Time",
+// "Ping-Pong"), which looks cheap when spaced out. For labels whose text is not known at the call site.
 inline float capsTracking (const juce::String& text, float kerning) { return text == text.toUpperCase() ? kerning : 0.0f; }
 // Five-pointed favourite star centred in 'area' (outline, or filled when 'filled').
 void drawStar (juce::Graphics&, juce::Rectangle<float> area, bool filled, juce::Colour);

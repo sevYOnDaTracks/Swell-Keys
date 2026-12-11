@@ -8,7 +8,7 @@ class Knob : public juce::Component
 {
 public:
     enum class Style { standard, large /* dial only */, compact /* smaller label, for the effect modules */,
-                       rack /* compact dial, tighter label: the FX rack modules and the Reverse page */ };
+                       rack /* compact dial, tighter label: the FX rack modules */ };
     Knob (juce::AudioProcessorValueTreeState&, const juce::String& paramId, const juce::String& label, bool large = false);
     Knob (juce::AudioProcessorValueTreeState&, const juce::String& paramId, const juce::String& label, Style);
     void resized() override;

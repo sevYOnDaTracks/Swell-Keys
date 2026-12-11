@@ -101,9 +101,6 @@ set(SWELL_KEYS_SOURCES
     Source/Engine/Effects/ReverbEngine.cpp
     Source/Engine/Effects/DelayEngine.cpp
     Source/Engine/Effects/EffectsChain.cpp
-    Source/Engine/Effects/TempoReverseEngine.cpp
-    Source/Engine/Effects/ReverseReverbEngine.cpp
-    Source/Engine/ReverseEngine/SampleReverse.cpp
     Source/Library/LibraryScanner/WavMetadata.cpp
     Source/Library/LibraryScanner/LibraryScanner.cpp
     Source/Library/LibraryIndexer/LibraryIndex.cpp
@@ -123,13 +120,10 @@ set(SWELL_KEYS_SOURCES
     Source/UI/Components/Dialogs.cpp
     Source/UI/Components/LibraryPage.cpp
     Source/UI/Components/Controls.cpp
-    Source/UI/Components/PageTabs.cpp
     Source/UI/Rack/FxModule.cpp
     Source/UI/Rack/FxRack.cpp
     Source/UI/Rack/RackModules.cpp
     Source/UI/Rack/ModuleEditor.cpp
-    Source/UI/Reverse/ReversePage.cpp
-    Source/UI/Reverse/WaveformView.cpp
     Source/Licence/SwellLicence.cpp)
 
 target_sources(SwellKeys PRIVATE ${SWELL_KEYS_SOURCES})
@@ -148,9 +142,7 @@ if(SWELL_BUILD_TESTS)
     enable_testing()
     # Offline engine tests: library scan, mapping, voices, sustain, stealing, state, renders.
     juce_add_console_app(SwellKeysTests PRODUCT_NAME "SwellKeysTests")
-    target_sources(SwellKeysTests PRIVATE Tests/EngineTests.cpp Tests/PresetTests.cpp Tests/LibraryTests.cpp Tests/StreamingTests.cpp Tests/FxTests.cpp Tests/IllustrationTests.cpp Tests/LevelTests.cpp Tests/StandaloneHeaders.cpp)
-    # Phase 5 (Reverse): integration (scaffold) + one file per work package (A sample, B tempo FX, C reverse reverb, D UI).
-    target_sources(SwellKeysTests PRIVATE Tests/ReverseTests.cpp Tests/ReverseSampleTests.cpp Tests/ReverseFxTests.cpp Tests/ReverseReverbTests.cpp Tests/ReversePageTests.cpp)
+    target_sources(SwellKeysTests PRIVATE Tests/EngineTests.cpp Tests/PresetTests.cpp Tests/LibraryTests.cpp Tests/StreamingTests.cpp Tests/FxTests.cpp Tests/IllustrationTests.cpp Tests/LevelTests.cpp Tests/RackTests.cpp Tests/StandaloneHeaders.cpp)
     target_include_directories(SwellKeysTests PRIVATE "${SWELL_JUCE_DIR}/modules")
     target_compile_definitions(SwellKeysTests PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1)
     target_link_libraries(SwellKeysTests PRIVATE SwellKeys SwellKeysAssets SwellKeysIllustrations)

@@ -3,15 +3,12 @@
 
 namespace swellkeys::fx
 {
-void EffectsChain::prepare (double sampleRate, const FxSettings* initial)
+void EffectsChain::prepare (double sampleRate)
 {
     sr = sampleRate;
-    tempoReverse.prepare (sampleRate);
     delay.prepare (sampleRate);
-    if (initial != nullptr) reverseReverb.requestSettings (initial->reverseReverb);   // its first IR is built from these
-    reverseReverb.prepare (sampleRate, kSubBlock);
     reverb.prepare (sampleRate);
-    for (auto* s : { &delayStage, &reverseReverbStage, &reverbStage })
+    for (auto* s : { &delayStage, &reverbStage })
     {
         s->on.reset (sampleRate, 0.02);
         s->dry.reset (sampleRate, 0.03);
@@ -24,11 +21,9 @@ void EffectsChain::prepare (double sampleRate, const FxSettings* initial)
 void EffectsChain::reset() noexcept
 {
     if (! prepared) return;
-    tempoReverse.reset();
     delay.reset();
-    reverseReverb.reset();
     reverb.reset();
-    for (auto* s : { &delayStage, &reverseReverbStage, &reverbStage })
+    for (auto* s : { &delayStage, &reverbStage })
     {
         s->running = false;
         s->idle = false;
@@ -49,15 +44,6 @@ double EffectsChain::delayTailSeconds (const DelaySettings& d) noexcept
 double EffectsChain::reverbTailSeconds (const ReverbSettings& r) noexcept
 {
     return ReverbEngine::decayCeilingSeconds (r) * 1.1 + juce::jlimit (0.0f, ReverbEngine::kMaxPredelayMs, r.predelayMs) * 0.001 + 0.2;
-}
-
-double EffectsChain::tempoReverseTailSeconds (const TempoReverseSettings& s, double bpm, int num, int den, int latencySamples, double sampleRate) noexcept
-{
-    const double latency = sampleRate > 0.0 ? juce::jmax (0, latencySamples) / sampleRate : 0.0;
-    // The PPQ grid follows the host's real tempo (1..3000 BPM), the free-running segments 30..300 BPM (or the grid's
-    // with Grid Align): the longer of the two.
-    const double seg = juce::jmax (TempoReverseEngine::segmentSeconds (s, bpm, num, den), TempoReverseEngine::gridSegmentSeconds (s, bpm, num, den));
-    return 2.0 * seg + latency;
 }
 
 template <typename Engine>
@@ -129,16 +115,10 @@ void EffectsChain::runStage (Stage& st, Engine& engine, bool on, float mix, int 
     }
 }
 
-void EffectsChain::process (float* left, float* right, int numSamples, const FxSettings& s, const FxContext& context) noexcept
+void EffectsChain::process (float* left, float* right, int numSamples, const FxSettings& s) noexcept
 {
     if (! prepared || numSamples <= 0) return;
-    tempoReverse.beginBlock (context, numSamples);   // every host block (transport tracking), even when everything is off
-    // Every host block too: a Length / Tone / Fade / Pre-delay change made while every effect is off is built and
-    // installed now (the engine only polls its worker and advances a pending swap on silence: output untouched).
-    reverseReverb.setSettings (s.reverseReverb);
-    if (! s.tempoReverse.on && ! s.delayOn && ! s.reverseReverbOn && ! s.reverbOn
-        && ! tempoReverse.isRunning() && ! delayStage.running && ! reverseReverbStage.running && ! reverbStage.running)
-        return;   // bit-exact dry
+    if (! s.delayOn && ! s.reverbOn && ! delayStage.running && ! reverbStage.running) return;   // bit-exact dry
 
     delay.setSettings (s.delay);
     reverb.setSettings (s.reverb);
@@ -146,12 +126,6 @@ void EffectsChain::process (float* left, float* right, int numSamples, const FxS
     const int delayHold = (int) ((juce::jmax (s.delay.timeSeconds, delay.currentDelaySeconds()) + 0.1f) * (float) sr);
     const int reverbHold = (int) ((s.reverb.predelayMs * 0.001f + 0.5f) * (float) sr);
     const float delayMix = juce::jlimit (0.0f, 1.0f, s.delayMix), reverbMix = juce::jlimit (0.0f, 1.0f, s.reverbMix);
-    // The reverse reverb's swell starts very quietly: it may only sleep after its whole IR (pre-delay + length) passed.
-    const double rrLength = juce::jlimit ((double) ReverseReverbEngine::kMinLengthSeconds, (double) ReverseReverbEngine::kMaxLengthSeconds,
-                                          (double) s.reverseReverb.lengthSeconds);
-    const double rrPredelay = juce::jlimit (0.0, (double) ReverseReverbEngine::kMaxPredelayMs, (double) s.reverseReverb.predelayMs) * 0.001;
-    const int reverseReverbHold = (int) ((rrPredelay + rrLength + 0.25) * sr);
-    const float reverseReverbMix = juce::jlimit (0.0f, 1.0f, s.reverseReverbMix);
 
     for (int pos = 0; pos < numSamples; pos += kSubBlock)
     {
@@ -159,9 +133,7 @@ void EffectsChain::process (float* left, float* right, int numSamples, const FxS
         float l[kSubBlock], r[kSubBlock];
         std::copy (left + pos, left + pos + n, l);
         std::copy ((right != nullptr ? right : left) + pos, (right != nullptr ? right : left) + pos + n, r);
-        tempoReverse.process (l, r, n, s.tempoReverse);   // in place, own gate / sleep (untouched while asleep)
         runStage (delayStage, delay, s.delayOn, delayMix, delayHold, l, r, n);
-        runStage (reverseReverbStage, reverseReverb, s.reverseReverbOn, reverseReverbMix, reverseReverbHold, l, r, n);
         runStage (reverbStage, reverb, s.reverbOn, reverbMix, reverbHold, l, r, n);
         if (right != nullptr)
         {

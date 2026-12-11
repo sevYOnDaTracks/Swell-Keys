@@ -7,7 +7,7 @@ namespace swellkeys::ui
 class IconButton : public juce::Button
 {
 public:
-    enum class Icon { prev, next, gear, dice, star, close, expand /* open a page */ };
+    enum class Icon { prev, next, gear, dice, star, close };
     IconButton (Icon i, const juce::String& tip) : juce::Button (tip), icon (i) { setTooltip (tip); }
     void paintButton (juce::Graphics&, bool over, bool down) override;
 private:

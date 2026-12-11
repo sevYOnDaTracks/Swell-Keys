@@ -1,5 +1,5 @@
 // Swell Keys - offline engine tests.
-// Usage: SwellKeysTests [library folder] [--quick] [--report file.md] [--screenshots folder] [--fx-only] [--reverse-only]
+// Usage: SwellKeysTests [library folder] [--quick] [--report file.md] [--screenshots folder] [--fx-only]
 // Without a folder, the library tests use $SWELL_KEYS_LIBRARY, else they are skipped (synthetic tests still run).
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -1543,25 +1543,16 @@ static void takeScreenshots (const juce::File& root, const juce::File& outDir)
     se->getFxRack().refresh();
     pumpMessages (100);
 
-    // Phase 5 (Reverse), through the editor API: the FX rack, the Reverse page (Reverse, then Ping-Pong) and the Delay
-    // detail editor. Until package D implements them, these show the current main page.
-    snapshot (*ed, outDir.getChildFile ("main-rack.png"));
-    se->showPage (SwellKeysEditor::Page::reverse);
-    setReal (p, params::id::rvsMode, (float) reverse::Mode::reverse);
-    se->refreshNow();
-    pumpMessages (300);
-    snapshot (*ed, outDir.getChildFile ("reverse-page.png"));
-    setReal (p, params::id::rvsMode, (float) reverse::Mode::pingPong);
-    se->refreshNow();
-    pumpMessages (300);
-    snapshot (*ed, outDir.getChildFile ("reverse-page-pingpong.png"));
-    for (auto* rid : params::reverseIds) { auto* prm = p.apvts.getParameter (rid); prm->setValueNotifyingHost (prm->getDefaultValue()); }
-    se->showPage (SwellKeysEditor::Page::instrument);
+    // The FX rack's detail editors (a click on a module's name), back at the owner's defaults.
     se->openModuleEditor ("delay");
     se->refreshNow();
     pumpMessages (300);
     snapshot (*ed, outDir.getChildFile ("rack-detail-delay.png"));
-    se->openModuleEditor ("delay");   // a second click closes it
+    se->openModuleEditor ("reverb");
+    se->refreshNow();
+    pumpMessages (300);
+    snapshot (*ed, outDir.getChildFile ("rack-detail-reverb.png"));
+    se->openModuleEditor ("reverb");   // a second click closes it
     se->refreshNow();
     pumpMessages (100);
 
@@ -1664,8 +1655,6 @@ int main (int argc, char* argv[])
     args.removeString ("--quick");
     const bool fxOnly = args.contains ("--fx-only");   // only the effect tests (e.g. under a sanitizer)
     args.removeString ("--fx-only");
-    const bool reverseOnly = args.contains ("--reverse-only");   // only the phase 5 Reverse tests
-    args.removeString ("--reverse-only");
     const bool levelOnly = args.contains ("--level-only");   // only the output level tests (Tests/LevelTests.cpp)
     args.removeString ("--level-only");
     juce::String reportPath;
@@ -1697,24 +1686,6 @@ int main (int argc, char* argv[])
         userPresets.deleteRecursively();
         testTempFolder().deleteRecursively();
         std::cout << "\n" << passed << " passed, " << failed << " failed\n";
-        return failed == 0 ? 0 : 1;
-    }
-
-    if (reverseOnly)
-    {
-        juce::File root (args.isEmpty() ? juce::SystemStats::getEnvironmentVariable ("SWELL_KEYS_LIBRARY", {}) : args[0]);
-        const auto libraryOrNone = root.isDirectory() ? root : juce::File();
-        runReverseTests (libraryOrNone, quick);
-        runReverseSampleTests (libraryOrNone, quick);
-        runReverseFxTests (libraryOrNone, quick);
-        runReverseReverbTests (libraryOrNone, quick);
-        runReversePageTests (libraryOrNone, quick);
-        paths::setLibraryRootOverride ({});
-        support.deleteRecursively();
-        userPresets.deleteRecursively();
-        testTempFolder().deleteRecursively();
-        std::cout << "\n" << passed << " passed, " << failed << " failed\n";
-        for (auto& f : failures) std::cout << "  FAILED: " << f << "\n";
         return failed == 0 ? 0 : 1;
     }
 
@@ -1757,12 +1728,7 @@ int main (int argc, char* argv[])
         runFxTests (libraryOrNone, quick);
         runIllustrationTests (libraryOrNone, quick);
         runLevelTests (libraryOrNone, quick);
-        // Phase 5, Reverse (after the output level tests).
-        runReverseTests (libraryOrNone, quick);
-        runReverseSampleTests (libraryOrNone, quick);
-        runReverseFxTests (libraryOrNone, quick);
-        runReverseReverbTests (libraryOrNone, quick);
-        runReversePageTests (libraryOrNone, quick);
+        runRackTests (libraryOrNone, quick);
         paths::setLibraryRootOverride ({});
     }
     testPresetsInProcessor();

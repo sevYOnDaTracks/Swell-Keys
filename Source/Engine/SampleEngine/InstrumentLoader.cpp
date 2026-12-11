@@ -91,61 +91,6 @@ juce::int64 playbackStart (const LoadOptions& opt, const SampleAnalysis& a, juce
 
 namespace
 {
-bool streamsInstrument (const InstrumentEntry& entry, const LoadOptions& opt)
-{
-    return opt.streaming == StreamingMode::always
-        || (opt.streaming == StreamingMode::automatic && estimateDecodedBytes (entry) > opt.streamAboveBytes);
-}
-
-juce::int64 basePreload (const LoadOptions& opt) { return juce::jmax (256, opt.preloadFrames); }
-
-// Frames kept in RAM after the playback start of a streamed sample.
-juce::int64 residentAfterStart (const LoadOptions& opt, double seconds, double sampleRate)
-{
-    const auto preload = basePreload (opt);
-    return seconds > 0.0 ? juce::jmax (preload, (juce::int64) std::ceil (seconds * sampleRate)) : preload;
-}
-}
-
-juce::int64 reverseResidentExtraBytes (const InstrumentEntry& entry, const LoadOptions& opt, double seconds)
-{
-    if (! streamsInstrument (entry, opt) || seconds <= 0.0) return 0;
-    const auto preload = basePreload (opt);
-    juce::int64 extra = 0;
-    for (auto& s : entry.samples)
-    {
-        const auto& info = s.info;
-        if (s.rootNote < 0 || info.numFrames <= 0 || info.sampleRate <= 0) continue;
-        const auto total = info.numFrames;
-        // Unknown onset: 0 (an upper bound of the extra frames).
-        const auto start = s.analysis.done ? playbackStart (opt, s.analysis, total) : (juce::int64) 0;
-        if (loopIsUsable (info, start, total) || total <= start + preload + kStreamMarginFrames) continue;   // in RAM anyway
-        const auto keep = juce::jmin (total - start, residentAfterStart (opt, seconds, info.sampleRate));
-        const int bytesPerFrame = juce::jlimit (1, 2, info.numChannels) * ((info.isFloat || info.bitsPerSample > 16) ? 4 : 2);
-        extra += juce::jmax<juce::int64> (0, keep - preload) * bytesPerFrame;
-    }
-    return extra;
-}
-
-double reverseResidentSecondsFor (const InstrumentEntry& entry, const LoadOptions& opt)
-{
-    const double wanted = std::isfinite (opt.reverseResidentSeconds) ? opt.reverseResidentSeconds : 0.0;
-    if (wanted <= 0.0) return 0.0;
-    const auto budget = juce::jmax<juce::int64> (0, opt.reverseResidentBudgetBytes);
-    if (wanted <= kMinReverseResidentSeconds || reverseResidentExtraBytes (entry, opt, wanted) <= budget) return wanted;
-    // Memory guard: the largest length (to 1 ms) whose extra RAM fits the budget, never below 1.5 s.
-    double lo = kMinReverseResidentSeconds, hi = wanted;
-    if (reverseResidentExtraBytes (entry, opt, lo) > budget) return lo;
-    while (hi - lo > 0.001)
-    {
-        const double mid = 0.5 * (lo + hi);
-        if (reverseResidentExtraBytes (entry, opt, mid) <= budget) lo = mid; else hi = mid;
-    }
-    return lo;
-}
-
-namespace
-{
 // Adds one voice to outL / outR from output frame 'from' on: linear interpolation from 'startPos', 'ramp' = the start
 // of the default envelope (then full level). Reads l / r up to index 'last' + 1.
 template <typename T>
@@ -434,14 +379,12 @@ LoadResult loadInstrument (const InstrumentEntry& entry, const juce::File& root,
     fm.registerBasicFormats();
 
     // Streaming is decided per instrument (automatic: by its decoded size), then per sample (long enough, not looped).
-    const bool streamInstrument = streamsInstrument (entry, opt);
-    // Sample Reverse: a reverse-resident load keeps more of each streamed sample in RAM (reverse heads read RAM only).
-    const double reverseSeconds = reverseResidentSecondsFor (entry, opt);
-    inst->reverseResidentSeconds = reverseSeconds;
-    auto residentFrames = [&] (double sampleRate) { return residentAfterStart (opt, reverseSeconds, sampleRate); };
-    auto streamable = [&] (const SampleFileInfo& info, juce::int64 start, juce::int64 total, double sampleRate)
+    const bool streamInstrument = opt.streaming == StreamingMode::always
+                               || (opt.streaming == StreamingMode::automatic && estimateDecodedBytes (entry) > opt.streamAboveBytes);
+    const juce::int64 preload = juce::jmax (256, opt.preloadFrames);
+    auto streamable = [&] (const SampleFileInfo& info, juce::int64 start, juce::int64 total)
     {
-        return streamInstrument && ! loopIsUsable (info, start, total) && total > start + residentFrames (sampleRate) + kStreamMarginFrames;
+        return streamInstrument && ! loopIsUsable (info, start, total) && total > start + preload + kStreamMarginFrames;
     };
 
     std::vector<int> roots, vels, rrs;
@@ -468,22 +411,15 @@ LoadResult loadInstrument (const InstrumentEntry& entry, const juce::File& root,
         const auto total = reader->lengthInSamples;
 
         SampleAnalysis a;
-        bool fresh = true, ok = false, completed = false;
+        bool fresh = true, ok = false;
         juce::int64 start = 0;
-        const double rate = reader->sampleRate;
-        if (streamInstrument && s.analysis.done && streamable (s.info, playbackStart (opt, s.analysis, total), total, rate))
+        if (streamInstrument && s.analysis.done && streamable (s.info, playbackStart (opt, s.analysis, total), total))
         {
             // Analysis cached by the index: only the resident part is read from the disk.
             a = s.analysis;
             fresh = false;
             start = playbackStart (opt, a, total);
-            ok = decodeFrames (*reader, data, start + residentFrames (rate), nullptr);
-            if (ok && a.usefulEndFrame <= 0)
-            {
-                // Index written before phase 5: the useful end is read from the end of the file (the tail only).
-                a.usefulEndFrame = computeUsefulEndFromTail (*reader, a.peakDb);
-                completed = a.usefulEndFrame > 0;
-            }
+            ok = decodeFrames (*reader, data, start + preload, nullptr);
         }
         else
         {
@@ -494,7 +430,7 @@ LoadResult loadInstrument (const InstrumentEntry& entry, const juce::File& root,
                 for (auto& c : copy) chans.push_back (c.data());
                 a = analyseSample (chans.data(), (int) chans.size(), total, data.sampleRate, s.rootNote);
                 start = playbackStart (opt, a, total);
-                if (streamable (s.info, start, total, rate)) shrinkTo (data, start + residentFrames (rate));
+                if (streamable (s.info, start, total)) shrinkTo (data, start + preload);
             }
         }
         copy.clear();
@@ -503,11 +439,10 @@ LoadResult loadInstrument (const InstrumentEntry& entry, const juce::File& root,
             inst->missingFiles.add (s.relativePath);
             continue;
         }
-        if (fresh || completed) result.analyses.emplace_back (s.relativePath, a);
+        if (fresh) result.analyses.emplace_back (s.relativePath, a);
 
         data.startFrame = start;
         data.endFrame = total;
-        data.usefulEndFrame = juce::jlimit<juce::int64> (0, total, a.usefulEndFrame);
         if (data.numFrames < total)
         {
             auto src = StreamSource::Ptr (new StreamSource());

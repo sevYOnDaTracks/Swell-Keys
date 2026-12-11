@@ -8,10 +8,8 @@ namespace swellkeys::ui
 {
 FxRack::FxRack (SwellKeysProcessor& p)
 {
-    // Only effects that really run in the chain (Documentation/PHASE5_DESIGN.md §4), in its order.
-    addModule (std::make_unique<TempoReverseModule> (p), rackpos::tempoReverse);
+    // Only effects that really run in the chain (voices -> Delay -> Reverb), in its order.
     addModule (std::make_unique<DelayModule> (p), rackpos::delay);
-    addModule (std::make_unique<ReverseReverbModule> (p), rackpos::reverseReverb);
     addModule (std::make_unique<ReverbModule> (p), rackpos::reverb);
     addChildComponent (leftChevron);
     addChildComponent (rightChevron);
@@ -73,6 +71,22 @@ int FxRack::contentWidth() const noexcept
     return w + kGap * juce::jmax (0, (int) modules.size() - 1);
 }
 
+int FxRack::moduleWidth (size_t index) const noexcept
+{
+    const int min = modules[index]->preferredWidth();
+    if (isOverflowing()) return min;
+    // Everything fits: the modules fill the rack edge to edge. Equal widths when every minimum allows it (the last
+    // module takes the rounding remainder), otherwise each minimum plus an equal share of the free width.
+    const int n = (int) modules.size();
+    const int avail = getWidth() - kGap * (n - 1);
+    const bool last = index == modules.size() - 1;
+    int widest = 0;
+    for (auto& m : modules) widest = juce::jmax (widest, m->preferredWidth());
+    if (widest <= avail / n) return avail / n + (last ? avail - (avail / n) * n : 0);
+    const int free = getWidth() - contentWidth(), share = free / n;
+    return min + share + (last ? free - share * n : 0);
+}
+
 juce::Rectangle<int> FxRack::getStripArea() const noexcept
 {
     auto r = getLocalBounds();
@@ -90,10 +104,11 @@ void FxRack::layoutModules()
 {
     const auto strip = getStripArea();
     int x = strip.getX() - juce::roundToInt (offset);
-    for (auto& m : modules)
+    for (size_t i = 0; i < modules.size(); ++i)
     {
-        m->setBounds (x, strip.getY(), m->preferredWidth(), strip.getHeight());
-        x += m->preferredWidth() + kGap;
+        const int w = moduleWidth (i);
+        modules[i]->setBounds (x, strip.getY(), w, strip.getHeight());
+        x += w + kGap;
     }
     const bool over = isOverflowing();
     leftChevron.setBounds (strip.withWidth (kChevronWidth));

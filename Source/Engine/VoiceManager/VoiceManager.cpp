@@ -22,7 +22,6 @@ int VoiceManager::streamingChannelsHeld() const noexcept
 void VoiceManager::prepare (double sampleRate)
 {
     for (auto& v : voices) { v.hardStop(); v.prepare (sampleRate); }
-    currentSemis = 0.0f;
     keyDown.fill (false);
     sustainDown = false;
     clearNoteInfo();
@@ -99,9 +98,6 @@ void VoiceManager::startVoice (const Instrument* inst, int slot, int zone, int n
     if (releaseTrigger) { s.env.attack = 0.0f; s.env.sustain = 1.0f; }
     s.age = ++ageCounter;
     s.isReleaseTrigger = releaseTrigger;
-    s.reverse = settings.reverse;
-    if (releaseTrigger) s.reverse.mode = reverse::Mode::forward;   // release-trigger samples always play forward
-    s.semis = currentSemis;
     v->start (s);
     // A release-trigger sample plays to its end (one-shot); it is no longer tied to the key or the pedal.
     if (releaseTrigger) v->setState (Voice::State::released);
@@ -215,7 +211,6 @@ void VoiceManager::render (float* l, float* r, int n, float semisStart, float se
 {
     for (auto& v : voices)
         if (! v.isFree()) v.render (l, r, n, semisStart, semisEnd);
-    currentSemis = semisEnd;
 }
 
 int VoiceManager::activeVoiceCount() const noexcept

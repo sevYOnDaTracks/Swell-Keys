@@ -26,16 +26,10 @@ public:
         float retriggerFade = 0.12f;         // seconds: a re-struck note fades its previous voice this fast
         float stealFade = 0.005f;
         float releaseTriggerGain = 0.6f;     // relative level of release-trigger samples
-        reverse::SampleReverseParams reverse; // Sample Reverse (filled by the processor every block, latched per note)
     };
 
     void prepare (double sampleRate);
-    void setSettings (const Settings& s) noexcept
-    {
-        settings = s;
-        // Sample Reverse Mix is live: every voice smooths toward it (20 ms). Everything else is latched at note-on.
-        streamContext.reverseMix = std::isfinite (s.reverse.mix) ? juce::jlimit (0.0f, 1.0f, s.reverse.mix) : 1.0f;
-    }
+    void setSettings (const Settings& s) noexcept { settings = s; }
     const Settings& getSettings() const noexcept { return settings; }
 
     // instrumentSlot: index used by the processor to keep the instrument alive while voices use it.
@@ -59,9 +53,6 @@ public:
     void render (float* left, float* right, int numSamples, float semisStart, float semisEnd) noexcept;
 
     int activeVoiceCount() const noexcept;           // all sounding voices, including fading ones
-    // Read-only access to the pool (tests: per-voice Sample Reverse state).
-    const Voice& voiceAt (int index) const noexcept { return voices[(size_t) juce::jlimit (0, kPoolSize - 1, index)]; }
-    const Voice* firstActiveVoice() const noexcept { for (auto& v : voices) if (! v.isFree()) return &v; return nullptr; }
     int countForSlot (int slot) const noexcept;
     // True while a voice plays from the slot, a key / pedal-held note may still fire a release trigger from it,
     // or a streaming channel taken for it has not been acknowledged idle by the streamer thread yet.
@@ -89,7 +80,6 @@ private:
     std::array<NoteInfo, 128> noteInfo {};
     std::array<int, 128> rrCounter {};
     juce::uint64 ageCounter = 0;
-    float currentSemis = 0.0f;   // fine tune + bend at the end of the last render: the pitch a new note starts with
     juce::Random random;
 
     JUCE_DECLARE_NON_COPYABLE (VoiceManager)   // voices point at streamContext

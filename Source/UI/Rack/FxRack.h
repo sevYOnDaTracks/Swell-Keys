@@ -8,11 +8,12 @@ class SwellKeysProcessor;
 
 namespace swellkeys::ui
 {
-// The effects area of the main page: a compact horizontal rack of modules in signal order
-// (Reverse | Delay | Reverse Reverb | Reverb). See Documentation/PHASE5_DESIGN.md §6.2.
-// Phase 6 adds modules with addModule(): when they no longer fit, the strip scrolls horizontally (trackpad, wheel,
-// drag on empty space), chevrons appear at both ends over an edge fade and dots under the strip show where you are.
-// None of that is shown while everything fits.
+// The effects area of the main page: a compact horizontal rack of modules in signal order (Delay | Reverb).
+// See Documentation/PHASE5_DESIGN.md §6.2 (the Reverse modules described there were withdrawn).
+// While every module fits, the rack's whole width is shared between them (no empty slot). Later modules are added
+// with addModule(): when their minimum widths no longer fit, the strip scrolls horizontally (trackpad, wheel, drag on
+// empty space), chevrons appear at both ends over an edge fade and dots under the strip show where you are. None of
+// that is shown while everything fits.
 class FxRack : public juce::Component, private juce::Timer
 {
 public:
@@ -52,7 +53,8 @@ public:
 
 private:
     void timerCallback() override;
-    int contentWidth() const noexcept;
+    int contentWidth() const noexcept;            // sum of the minimum widths + gaps
+    int moduleWidth (size_t index) const noexcept; // laid-out width: the minimum, plus a share of the free space while everything fits
     void layoutModules();
     void backgroundDrag (int phase, juce::Point<int>);
 

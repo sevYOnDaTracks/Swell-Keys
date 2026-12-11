@@ -1,5 +1,13 @@
 # Swell Keys, Phase 5: REVERSE design contract
 
+> **Withdrawn (December 11, 2026, owner decision after testing the phase 5 build): "enlève reverse reverb et le reverse
+> aussi, laisse juste ça comme ça, on va pas complexifier le truc".** Sample Reverse, the Tempo Reverse FX, the Reverse
+> Reverb, the Reverse page, the page tabs and the banner's playback control were removed from the code, with their
+> tests and the `--reverse` render. Kept, because the owner likes the new ergonomics: the compact horizontal FX rack
+> (§6.2) with the Delay and Reverb modules and their detail editors, the two modules sharing the rack's whole width.
+> The parameter ids `rvs*`, `rfx*`, `rrv*` and version hint 3 are retired and never reused; states that contain them
+> load with those values ignored. This document is kept for history only: it no longer describes the product.
+
 Status: binding for the scaffold and for packages A, B, C and D.
 Base: `main` at `cfdce9f` **plus the output level work that is still uncommitted in the working tree** (`Tests/LevelTests.cpp`, the `runLevelTests` declaration and call, the CMake entry). That work must be committed or merged before the scaffold branch is cut. The scaffold must not drop or rewrite it. (See §9: the scaffold branch was cut from `cfdce9f` without it.)
 Language: code, comments and UI strings in English (as today). This document is in English (the scaffold task asked for English; the contract had said French).

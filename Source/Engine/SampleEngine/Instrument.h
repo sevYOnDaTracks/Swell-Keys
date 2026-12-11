@@ -24,9 +24,6 @@ struct SampleData
     double sampleRate = 44100;
     juce::int64 startFrame = 0;     // playback starts here (leading silence skipped, non-destructive)
     juce::int64 endFrame = 0;       // playback ends here (exclusive); the file length, also when streamed
-    // Last useful frame for Sample Reverse (exclusive): last frame >= -60 dB under the peak + 10 ms. 0 = unknown: use
-    // endFrame. Set by the loader (phase 5, package A).
-    juce::int64 usefulEndFrame = 0;
     bool hasLoop = false;
     juce::int64 loopStart = 0, loopEnd = 0;
     juce::String relativePath;
@@ -57,9 +54,6 @@ public:
     float headroomCutDb = 0.0f;          // how much that estimate lowered the level below the loudness match
     int lowestRoot = 0, highestRoot = 127;
     juce::StringArray missingFiles;  // listed in the UI, the rest of the instrument still plays
-    // Seconds kept resident after each streamed sample's start for Sample Reverse (LoadOptions::reverseResidentSeconds,
-    // after the memory guard). 0 = not a reverse-resident version (reverse heads clamp to the normal resident part).
-    double reverseResidentSeconds = 0.0;
     // Held while the instrument has streamed samples: keeps the process-wide streamer (and its channels) alive.
     std::optional<juce::SharedResourcePointer<DiskStreamer>> streamer;
 
