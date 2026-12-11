@@ -2,51 +2,10 @@
 #include "BinaryData.h"
 #include "Utilities/AppPaths.h"
 #include "Engine/SampleMapping/NoteNames.h"
+#include "UI/Components/Dialogs.h"
 
 using namespace swellkeys;
 using namespace swellkeys::ui;
-
-//==============================================================================
-void IconButton::paintButton (juce::Graphics& g, bool over, bool down)
-{
-    auto r = getLocalBounds().toFloat().reduced (1.0f);
-    g.setColour (colours::surface.withAlpha (over ? 1.0f : 0.75f));
-    g.fillRoundedRectangle (r, 8.0f);
-    g.setColour (over ? colours::champagne.withAlpha (0.7f) : colours::border);
-    g.drawRoundedRectangle (r, 8.0f, 1.0f);
-    const auto c = r.getCentre().translated (0.0f, down ? 0.5f : 0.0f);
-    const float s = juce::jmin (r.getWidth(), r.getHeight()) * 0.22f;
-    g.setColour (over ? colours::glow : colours::champagne);
-    juce::Path p;
-    switch (icon)
-    {
-        case Icon::prev: p.startNewSubPath (c.x + s * 0.5f, c.y - s); p.lineTo (c.x - s * 0.5f, c.y); p.lineTo (c.x + s * 0.5f, c.y + s); break;
-        case Icon::next: p.startNewSubPath (c.x - s * 0.5f, c.y - s); p.lineTo (c.x + s * 0.5f, c.y); p.lineTo (c.x - s * 0.5f, c.y + s); break;
-        case Icon::gear:
-        {
-            const float ro = s * 1.25f, ri = s * 0.95f;
-            for (int i = 0; i < 16; ++i)
-            {
-                const float a = juce::MathConstants<float>::twoPi * (float) i / 16.0f;
-                const float rr = (i % 2 == 0) ? ro : ri;
-                const auto pt = c.getPointOnCircumference (rr, a);
-                if (i == 0) p.startNewSubPath (pt); else p.lineTo (pt);
-            }
-            p.closeSubPath();
-            p.addEllipse (c.x - s * 0.42f, c.y - s * 0.42f, s * 0.84f, s * 0.84f);
-            break;
-        }
-        case Icon::dice:
-        {
-            p.addRoundedRectangle (c.x - s, c.y - s, s * 2.0f, s * 2.0f, s * 0.35f);
-            g.strokePath (p, juce::PathStrokeType (1.6f));
-            for (auto d : { juce::Point<float> (-0.45f, -0.45f), juce::Point<float> (0.45f, 0.45f), juce::Point<float> (0, 0) })
-                g.fillEllipse (c.x + d.x * s - 1.7f, c.y + d.y * s - 1.7f, 3.4f, 3.4f);
-            return;
-        }
-    }
-    g.strokePath (p, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-}
 
 //==============================================================================
 Knob::Knob (juce::AudioProcessorValueTreeState& state, const juce::String& id, const juce::String& l, bool big)
@@ -78,7 +37,7 @@ void Knob::paint (juce::Graphics& g)
 
 //==============================================================================
 SwellKeysEditor::SwellKeysEditor (SwellKeysProcessor& p)
-    : AudioProcessorEditor (&p), proc (p),
+    : AudioProcessorEditor (&p), proc (p), presets (p.getPresets()),
       volume (p.apvts, params::id::masterVolume, "Volume"),
       attack (p.apvts, params::id::attack, "Attack"),
       decay (p.apvts, params::id::decay, "Decay"),
@@ -88,32 +47,44 @@ SwellKeysEditor::SwellKeysEditor (SwellKeysProcessor& p)
       transpose (p.apvts, params::id::transpose, "Transp."),
       fine (p.apvts, params::id::fineTune, "Fine"),
       bend (p.apvts, params::id::pitchBendRange, "Bend"),
+      browser (presets),
+      libraryPage (p.getLibrary(), presets),
       keyboard (p.keyboardState)
 {
     setLookAndFeel (&look);
     logo = juce::ImageCache::getFromMemory (BinaryData::swell_logo_png, BinaryData::swell_logo_pngSize);
 
     addAndMakeVisible (content);
-    for (auto* c : std::initializer_list<juce::Component*> { &prevButton, &nextButton, &randomButton, &gearButton, &volume, &attack, &decay, &sustain,
-                                                              &release, &velocity, &transpose, &fine, &bend, &linButton, &expButton, &polyphonyBox,
-                                                              &browser, &keyboard, &meter })
+    for (auto* c : std::initializer_list<juce::Component*> { &prevButton, &nextButton, &randomButton, &favouriteButton, &saveButton, &gearButton,
+                                                              &volume, &attack, &decay, &sustain, &release, &velocity, &transpose, &fine, &bend,
+                                                              &linButton, &expButton, &polyphonyBox, &browser, &keyboard, &meter })
         content.addAndMakeVisible (c);
+    content.addChildComponent (libraryPage);
 
-    prevButton.onClick = [this] { proc.selectRelative (-1); };
-    nextButton.onClick = [this] { proc.selectRelative (+1); };
+    prevButton.onClick = [this] { stepPreset (-1); };
+    nextButton.onClick = [this] { stepPreset (+1); };
     randomButton.onClick = [this]
     {
-        auto m = proc.getLibrary().model();
-        if (m->instruments.size() > 1)
-        {
-            juce::String id = proc.getSelectedInstrumentId();
-            while (id == proc.getSelectedInstrumentId())
-                id = m->instruments[(size_t) random.nextInt ((int) m->instruments.size())].id;
-            proc.selectInstrument (id);
-        }
+        const auto key = presets.random (proc.getCurrentPresetKey(), browser.getFilter(), random);
+        if (key.isNotEmpty()) loadPreset (key);
     };
-    gearButton.onClick = [this] { showGearMenu(); };
-    browser.onSelect = [this] (const juce::String& id) { proc.selectInstrument (id); };
+    favouriteButton.onClick = [this]
+    {
+        const auto key = proc.getCurrentPresetKey();
+        if (presets.find (key) != nullptr) presets.setFavourite (key, ! presets.isFavourite (key));
+        refreshPresetInfo();
+    };
+    saveButton.setTooltip ("Save, Save As, Reset, tags and preset files");
+    saveButton.onClick = [this] { showSaveMenu(); };
+    gearButton.setClickingTogglesState (false);
+    gearButton.onClick = [this] { showLibraryPage (! libraryPage.isVisible()); };
+    browser.onLoad = [this] (const juce::String& key) { loadPreset (key); };
+    browser.onRenamed = [this] (const juce::String& oldKey, const juce::String& newKey, const juce::String& name)
+    {
+        proc.presetRenamed (oldKey, newKey, name);
+        refreshPresetInfo();
+    };
+    libraryPage.onClose = [this] { showLibraryPage (false); };
 
     polyphonyBox.addItemList ({ "32 voices", "64 voices", "128 voices", "256 voices" }, 1);
     polyAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (p.apvts, params::id::polyphony, polyphonyBox);
@@ -134,8 +105,7 @@ SwellKeysEditor::SwellKeysEditor (SwellKeysProcessor& p)
     expButton.setTooltip ("Exponential envelope curves (natural decay of acoustic instruments)");
 
     proc.getLibrary().addChangeListener (this);
-    browser.setModel (proc.getLibrary().model());
-    browser.setSelected (proc.getSelectedInstrumentId());
+    presets.addChangeListener (this);
 
     constrainer.setFixedAspectRatio ((double) designWidth / designHeight);
     constrainer.setSizeLimits (designWidth * 3 / 5, designHeight * 3 / 5, designWidth * 3 / 2, designHeight * 3 / 2);
@@ -143,21 +113,47 @@ SwellKeysEditor::SwellKeysEditor (SwellKeysProcessor& p)
     setResizable (true, true);
     const auto scale = (double) paths::loadSettings().getProperty ("uiScale", 0.85);
     setSize (juce::roundToInt (designWidth * juce::jlimit (0.6, 1.5, scale)), juce::roundToInt (designHeight * juce::jlimit (0.6, 1.5, scale)));
-    refreshInstrumentInfo();
+    refreshNow();
     startTimerHz (30);
 }
 
 SwellKeysEditor::~SwellKeysEditor()
 {
-    proc.getLibrary().removeChangeListener (this);
     stopTimer();
+    dialogs::closeAll (*this);
+    presets.removeChangeListener (this);
+    proc.getLibrary().removeChangeListener (this);
     setLookAndFeel (nullptr);
 }
 
-void SwellKeysEditor::changeListenerCallback (juce::ChangeBroadcaster*)
+void SwellKeysEditor::changeListenerCallback (juce::ChangeBroadcaster* source)
 {
-    browser.setModel (proc.getLibrary().model());
+    if (source == &proc.getLibrary())
+    {
+        proc.getPresets();   // hands the new library model to the presets (their own change message follows)
+        refreshInstrumentInfo();
+    }
+    browser.refresh();
+    if (libraryPage.isVisible()) libraryPage.refresh();
+    refreshPresetInfo();
+    content.repaint();
+}
+
+void SwellKeysEditor::refreshNow()
+{
+    browser.refresh();
+    libraryPage.refresh();
     refreshInstrumentInfo();
+    refreshPresetInfo();
+    content.repaint();
+}
+
+void SwellKeysEditor::showLibraryPage (bool shouldShow)
+{
+    if (shouldShow) libraryPage.refresh();
+    libraryPage.setVisible (shouldShow);
+    if (shouldShow) libraryPage.toFront (false);
+    gearButton.setToggleState (shouldShow, juce::dontSendNotification);
     content.repaint();
 }
 
@@ -189,16 +185,21 @@ void SwellKeysEditor::layoutContent()
     rightArea = r.removeFromRight (330);
     r.removeFromRight (16);
     stageArea = r;
+    pageArea = juce::Rectangle<int> (20, headerArea.getBottom() + 10, designWidth - 40, statusArea.getY() - headerArea.getBottom() - 14);
 
     browser.setBounds (left);
+    libraryPage.setBounds (pageArea);
     keyboard.setBounds (keyboardArea.withTrimmedTop (6).withTrimmedLeft (70));
 
-    // Header: preset strip centred, gear + volume + meter right.
-    presetArea = juce::Rectangle<int> (0, 0, 470, 50).withCentre (headerArea.getCentre());
-    prevButton.setBounds (presetArea.getX() - 54, presetArea.getY() + 3, 44, 44);
-    nextButton.setBounds (presetArea.getRight() + 10, presetArea.getY() + 3, 44, 44);
-    randomButton.setBounds (nextButton.getRight() + 10, presetArea.getY() + 3, 44, 44);
-    gearButton.setBounds (headerArea.getRight() - 236, presetArea.getY() + 3, 44, 44);
+    // Header: [prev] [preset strip] [next] [random] [favourite] [save]   [gear] [volume] [meter]
+    presetArea = juce::Rectangle<int> (476, 13, 440, 50);
+    const int y = presetArea.getY() + 3;
+    prevButton.setBounds (presetArea.getX() - 54, y, 44, 44);
+    nextButton.setBounds (presetArea.getRight() + 10, y, 44, 44);
+    randomButton.setBounds (nextButton.getRight() + 10, y, 44, 44);
+    favouriteButton.setBounds (randomButton.getRight() + 10, y, 44, 44);
+    saveButton.setBounds (favouriteButton.getRight() + 10, y, 92, 44);
+    gearButton.setBounds (headerArea.getRight() - 236, y, 44, 44);
     volume.setBounds (headerArea.getRight() - 150, 4, 70, 70);
     volume.slider.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
     meter.setBounds (headerArea.getRight() - 42, 14, 14, 48);
@@ -219,11 +220,6 @@ void SwellKeysEditor::layoutContent()
     polyphonyBox.setBounds (rp.removeFromTop (36).reduced (6, 0));
 }
 
-void SwellKeysEditor::contentClicked (const juce::MouseEvent& e)
-{
-    if (presetArea.contains (e.getPosition())) showInstrumentMenu();
-}
-
 void SwellKeysEditor::paintContent (juce::Graphics& g)
 {
     // Background: deep black with a soft warm light from the top centre.
@@ -242,28 +238,39 @@ void SwellKeysEditor::paintContent (juce::Graphics& g)
     {
         const float h = 34.0f, w = h * (float) logo.getWidth() / (float) logo.getHeight();
         g.setOpacity (0.95f);
-        g.drawImage (logo, { 24.0f, (headerArea.getHeight() - h) * 0.5f, w, h }, juce::RectanglePlacement::centred);
+        g.drawImage (logo, { 24.0f, ((float) headerArea.getHeight() - h) * 0.5f, w, h }, juce::RectanglePlacement::centred);
         g.setOpacity (1.0f);
         g.setColour (colours::border);
         g.drawVerticalLine (juce::roundToInt (24.0f + w + 18.0f), 20.0f, 56.0f);
         const float tx = 24.0f + w + 36.0f;
         g.setColour (colours::text);
-        drawSpacedText (g, "Swell Keys", { tx, 16.0f, 260.0f, 26.0f }, displayFont (22.0f), 0.32f, juce::Justification::centredLeft);
+        drawSpacedText (g, "Swell Keys", { tx, 16.0f, 240.0f, 26.0f }, displayFont (22.0f), 0.32f, juce::Justification::centredLeft);
         g.setColour (colours::champagne);
-        drawSpacedText (g, "PREMIUM KEYBOARD COLLECTION", { tx, 42.0f, 260.0f, 16.0f }, uiFont (10.5f, true), 0.3f, juce::Justification::centredLeft);
+        drawSpacedText (g, "PREMIUM KEYBOARD COLLECTION", { tx, 42.0f, 240.0f, 16.0f }, uiFont (10.5f, true), 0.3f, juce::Justification::centredLeft);
     }
 
-    // Preset strip (click opens the instrument menu).
+    // Preset strip: the active preset, its category, a dot when its settings were changed.
     g.setColour (colours::surface);
     g.fillRoundedRectangle (presetArea.toFloat(), 9.0f);
     g.setColour (colours::border);
     g.drawRoundedRectangle (presetArea.toFloat().reduced (0.5f), 9.0f, 1.0f);
+    auto pa = presetArea.reduced (18, 0);
+    const auto nameFont = uiFont (19.0f, true);
+    const auto shownName = presetName.isNotEmpty() ? presetName : juce::String ("No preset");
+    const float nameW = juce::jmin ((float) pa.getWidth() - 30.0f, juce::GlyphArrangement::getStringWidth (nameFont, shownName));
+    const auto nameBox = juce::Rectangle<float> (nameW, 26.0f).withCentre ({ (float) pa.getCentreX(), (float) presetArea.getY() + 19.0f });
     g.setColour (colours::text);
-    g.setFont (uiFont (19.0f, true));
-    auto pa = presetArea.reduced (16, 0);
-    g.drawText (instName.isNotEmpty() ? instName : juce::String ("No instrument"), pa.withTrimmedBottom (14), juce::Justification::centred);
+    g.setFont (nameFont);
+    g.drawText (shownName, nameBox, juce::Justification::centred, true);
+    if (presetModified)
+    {
+        g.setColour (colours::glow);
+        g.fillEllipse (nameBox.getRight() + 7.0f, nameBox.getCentreY() - 3.0f, 6.0f, 6.0f);
+    }
     g.setColour (colours::champagne);
-    drawSpacedText (g, instCategory.toUpperCase(), pa.withTrimmedTop (28).toFloat(), uiFont (10.5f, true), 0.25f, juce::Justification::centred);
+    auto category = presetCategory.toUpperCase();
+    if (presetModified) category << "   " << juce::String (juce::CharPointer_UTF8 ("\xc2\xb7")) << "   EDITED";
+    drawSpacedText (g, category, pa.withTrimmedTop (32).withTrimmedBottom (4).toFloat(), uiFont (10.5f, true), 0.25f, juce::Justification::centred);
     if (proc.isLoading())
     {
         const auto bar = presetArea.toFloat().reduced (12.0f, 0).withTop ((float) presetArea.getBottom() - 4.0f).withHeight (2.0f);
@@ -298,7 +305,7 @@ void SwellKeysEditor::paintContent (juce::Graphics& g)
     g.setColour (colours::champagne);
     drawSpacedText (g, instCategory.toUpperCase(), st.withTrimmedTop (st.getHeight() * 0.5f - 74.0f).withHeight (24.0f), uiFont (14.0f, true), 0.4f, juce::Justification::centred);
     g.setColour (colours::text);
-    drawSpacedText (g, instName, st.withTrimmedTop (st.getHeight() * 0.5f - 50.0f).withHeight (60.0f), displayFont (46.0f), 0.04f, juce::Justification::centred);
+    drawSpacedText (g, instName, st.withTrimmedTop (st.getHeight() * 0.5f - 50.0f).withHeight (60.0f).reduced (20.0f, 0.0f), displayFont (46.0f), 0.04f, juce::Justification::centred);
     g.setColour (colours::textDim);
     g.setFont (uiFont (15.0f));
     g.drawFittedText (instDetails, stageArea.withTrimmedTop (stageArea.getHeight() / 2 + 18).withHeight (60).reduced (30, 0), juce::Justification::centredTop, 3);
@@ -374,11 +381,137 @@ void SwellKeysEditor::refreshInstrumentInfo()
     else if (shownId.isNotEmpty())
     {
         instName = shownId.fromLastOccurrenceOf ("/", false, false);
-        instDetails = proc.getLibrary().isScanning() ? "Scanning the library..." : "This instrument is not in the library at " + proc.getLibrary().root().getFullPathName();
+        instDetails = proc.getLibrary().isScanning() ? "Scanning the library..." : "This instrument is not in the scanned libraries.";
     }
     else if (! proc.getLibrary().root().isDirectory())
-        instDetails = "Library not found. Open the gear menu and choose Locate Library...";
-    browser.setSelected (shownId);
+        instDetails = "Library not found. Open Library & Settings (gear button) and choose Relocate... or Import Library...";
+}
+
+void SwellKeysEditor::refreshPresetInfo()
+{
+    shownPresetKey = proc.getCurrentPresetKey();
+    presetName = proc.getCurrentPresetName();
+    presetModified = proc.isPresetModified();
+    const auto* info = presets.find (shownPresetKey);
+    presetCategory.clear();
+    if (info != nullptr) presetCategory = info->categoryDisplay;
+    else if (const auto* e = proc.getLibrary().model()->find (proc.getSelectedInstrumentId())) presetCategory = e->categoryDisplay;
+    const bool fav = info != nullptr && presets.isFavourite (shownPresetKey);
+    favouriteButton.setEnabled (info != nullptr);
+    favouriteButton.setToggleState (fav, juce::dontSendNotification);
+    favouriteButton.setTooltip (fav ? "Remove the preset from the favourites" : "Add the preset to the favourites");
+    browser.setCurrentKey (shownPresetKey);
+    content.repaint (headerArea);
+}
+
+void SwellKeysEditor::loadPreset (const juce::String& key)
+{
+    if (! proc.loadPreset (key))
+        showError ("Load Preset", proc.getPresetError());
+    refreshPresetInfo();
+    refreshInstrumentInfo();
+    content.repaint();
+}
+
+void SwellKeysEditor::stepPreset (int delta)
+{
+    const auto key = browser.relativeKey (proc.getCurrentPresetKey(), delta);
+    if (key.isNotEmpty()) loadPreset (key);
+}
+
+void SwellKeysEditor::showError (const juce::String& title, const juce::String& message)
+{
+    dialogs::inform (*this, title, message.isNotEmpty() ? message : juce::String ("Something went wrong."));
+}
+
+void SwellKeysEditor::showSaveMenu()
+{
+    const auto key = proc.getCurrentPresetKey();
+    const auto* info = presets.find (key);
+    const bool isUser = info != nullptr && info->source == PresetSource::user;
+    juce::PopupMenu menu;
+    menu.addItem (1, "Save", isUser);
+    menu.addItem (2, "Save As...", proc.getSelectedInstrumentId().isNotEmpty());
+    menu.addSeparator();
+    menu.addItem (3, "Reset Preset", proc.isPresetModified());
+    menu.addItem (4, "Edit Tags...", info != nullptr);
+    menu.addSeparator();
+    menu.addItem (5, "Import Preset File...");
+    menu.addItem (6, "Show User Presets Folder");
+    juce::Component::SafePointer<SwellKeysEditor> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&saveButton), [safe] (int r)
+    {
+        auto* ed = safe.getComponent();
+        if (ed == nullptr || r == 0) return;
+        if (r == 1)
+        {
+            // Save keeps the preset's own tags (the user's tags live in UserData).
+            PresetData d;
+            juce::String err;
+            const auto current = ed->proc.getCurrentPresetKey();
+            ed->presets.load (current, d, err);
+            if (ed->proc.saveUserPreset (ed->proc.getCurrentPresetName(), d.tags, false).isEmpty())
+                ed->showError ("Save Preset", ed->proc.getPresetError());
+            ed->refreshPresetInfo();
+        }
+        else if (r == 2) ed->saveAs();
+        else if (r == 3) { ed->proc.resetPreset(); ed->refreshPresetInfo(); }
+        else if (r == 4) ed->editTags();
+        else if (r == 5) ed->importPresetFile();
+        else if (r == 6)
+        {
+            const auto folder = ed->presets.userPresetFolder();
+            folder.createDirectory();
+            folder.startAsProcess();
+        }
+    });
+}
+
+void SwellKeysEditor::saveAs()
+{
+    PresetData d;
+    juce::String err;
+    presets.load (proc.getCurrentPresetKey(), d, err);
+    juce::Component::SafePointer<SwellKeysEditor> safe (this);
+    dialogs::askForText (*this, "Save Preset As", "A new user preset with the instrument and every setting.",
+                         { { "Name", proc.getCurrentPresetName() }, { "Tags (separated by commas)", d.tags.joinIntoString (", ") } }, "Save",
+                         [safe] (const juce::StringArray& v)
+                         {
+                             auto* ed = safe.getComponent();
+                             if (ed == nullptr) return;
+                             if (ed->proc.saveUserPreset (v[0], dialogs::splitTags (v[1]), true).isEmpty())
+                                 ed->showError ("Save Preset As", ed->proc.getPresetError());
+                             ed->refreshPresetInfo();
+                         });
+}
+
+void SwellKeysEditor::editTags()
+{
+    const auto key = proc.getCurrentPresetKey();
+    if (presets.find (key) == nullptr) return;
+    juce::Component::SafePointer<SwellKeysEditor> safe (this);
+    dialogs::askForText (*this, "Edit Tags", "Your tags for \"" + proc.getCurrentPresetName() + "\", separated by commas.",
+                         { { "Tags", presets.userTags (key).joinIntoString (", ") } }, "Save Tags",
+                         [safe, key] (const juce::StringArray& v)
+                         {
+                             if (auto* ed = safe.getComponent()) ed->presets.setUserTags (key, dialogs::splitTags (v[0]));
+                         });
+}
+
+void SwellKeysEditor::importPresetFile()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Import a Swell Keys preset", juce::File::getSpecialLocation (juce::File::userHomeDirectory),
+                                                   juce::String ("*") + presetio::kExtension, true);
+    juce::Component::SafePointer<SwellKeysEditor> safe (this);
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [safe] (const juce::FileChooser& fc)
+    {
+        auto* ed = safe.getComponent();
+        const auto file = fc.getResult();
+        if (ed == nullptr || ! file.existsAsFile()) return;
+        const auto key = ed->presets.importFile (file);
+        if (key.isEmpty()) ed->showError ("Import Preset File", ed->presets.lastError());
+        else ed->loadPreset (key);
+    });
 }
 
 void SwellKeysEditor::timerCallback()
@@ -389,6 +522,8 @@ void SwellKeysEditor::timerCallback()
     meter.push (proc.takePeak (0), proc.takePeak (1), dt);
 
     if (proc.getSelectedInstrumentId() != shownId) refreshInstrumentInfo();
+    if (proc.getCurrentPresetKey() != shownPresetKey || proc.getCurrentPresetName() != presetName || proc.isPresetModified() != presetModified)
+        refreshPresetInfo();
 
     auto inst = proc.getLoadedInstrument();
     if (inst != nullptr && inst->id == proc.getSelectedInstrumentId())
@@ -397,78 +532,29 @@ void SwellKeysEditor::timerCallback()
     linButton.setToggleState (! expCurve, juce::dontSendNotification);
     expButton.setToggleState (expCurve, juce::dontSendNotification);
 
+    if (libraryPage.isVisible() && ++liveCounter >= 5)
+    {
+        liveCounter = 0;
+        const auto& st = proc.getStreamer();
+        LibraryPage::Live live;
+        live.activeStreams = st.activeStreams();
+        live.heldByThisInstance = proc.getStreamingChannelsHeld();
+        live.underruns = st.underruns();
+        live.exhausted = st.channelsExhausted();
+        live.readErrors = st.readErrors();
+        live.ringBytes = st.ramBytes();
+        libraryPage.updateLive (live);
+    }
+
     const auto rate = proc.getCurrentSampleRate();
     juce::String s;
     s << "Voices " << proc.getActiveVoices();
     s << "     Instrument RAM " << (inst != nullptr ? juce::File::descriptionOfSizeInBytes ((juce::int64) inst->memoryBytes()) : juce::String ("-"));
+    if (inst != nullptr && inst->streamedSampleCount() > 0) s << " (" << inst->streamedSampleCount() << " samples streamed)";
     s << "     Cache " << juce::File::descriptionOfSizeInBytes ((juce::int64) proc.getLibrary().cachedBytes());
     if (rate > 0) s << "     " << juce::String (rate / 1000.0, 1) << " kHz / " << proc.getCurrentBlockSize() << " samples";
     if (inst != nullptr && inst->missingFiles.size() > 0) s << "     " << inst->missingFiles.size() << " missing files";
     if (s != statusText || proc.isLoading()) { statusText = s; content.repaint(); }
     else content.repaint (keyboardArea.withWidth (70));
     content.repaint (statusArea);
-}
-
-void SwellKeysEditor::showInstrumentMenu()
-{
-    auto m = proc.getLibrary().model();
-    juce::PopupMenu menu;
-    const auto sel = proc.getSelectedInstrumentId();
-    int itemId = 1;
-    std::vector<juce::String> ids;
-    for (auto& c : m->categories)
-    {
-        juce::PopupMenu sub;
-        bool containsSel = false;
-        for (auto i : c.instruments)
-        {
-            const auto& inst = m->instruments[(size_t) i];
-            sub.addItem (itemId++, inst.displayName, true, inst.id == sel);
-            ids.push_back (inst.id);
-            containsSel |= inst.id == sel;
-        }
-        menu.addSubMenu (c.display + "  (" + juce::String ((int) c.instruments.size()) + ")", sub, true, nullptr, containsSel);
-    }
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&content).withTargetScreenArea (content.localAreaToGlobal (presetArea)),
-                        [this, ids] (int r) { if (r > 0 && r <= (int) ids.size()) proc.selectInstrument (ids[(size_t) r - 1]); });
-}
-
-void SwellKeysEditor::showGearMenu()
-{
-    auto& lib = proc.getLibrary();
-    auto m = lib.model();
-    juce::PopupMenu menu;
-    menu.addSectionHeader ("Library: " + (lib.root() == juce::File() ? juce::String ("not set") : lib.root().getFullPathName()));
-    menu.addItem (99, juce::String ((int) m->instruments.size()) + " instruments, " + juce::String (m->totalSamples) + " samples, "
-                      + juce::File::descriptionOfSizeInBytes (m->totalBytes), false, false);
-    menu.addSeparator();
-    menu.addItem (1, "Locate Library...");
-    menu.addItem (2, lib.isScanning() ? "Scanning..." : "Rescan Library", ! lib.isScanning());
-    menu.addItem (3, "Show Library in Finder", lib.root().isDirectory());
-    menu.addItem (4, "Write Mapping Report");
-    menu.addSeparator();
-    menu.addItem (98, "Swell Keys " SWELL_KEYS_VERSION " - swell-audio.fr", false, false);
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&gearButton), [this] (int r)
-    {
-        auto& l = proc.getLibrary();
-        if (r == 1) locateLibrary();
-        else if (r == 2) l.rescan();
-        else if (r == 3) l.root().revealToUser();
-        else if (r == 4)
-        {
-            auto report = paths::supportFolder().getChildFile ("Mapping Report.md");
-            report.replaceWithText (LibraryIndex::mappingReport (*l.model()));
-            report.revealToUser();
-        }
-    });
-}
-
-void SwellKeysEditor::locateLibrary()
-{
-    chooser = std::make_unique<juce::FileChooser> ("Choose the Swell Keys library folder", proc.getLibrary().root(), "", true);
-    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories, [this] (const juce::FileChooser& fc)
-    {
-        const auto dir = fc.getResult();
-        if (dir.isDirectory()) proc.getLibrary().relocate (dir);
-    });
 }

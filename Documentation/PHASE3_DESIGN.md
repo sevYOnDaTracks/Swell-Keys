@@ -93,3 +93,29 @@ Le label d'une bibliothèque importée est fixé à l'import (nom du dossier, re
 | Bibliothèque | `Source/Library/LibraryScanner/*`, `Source/Library/LibraryIndexer/*`, `Source/Library/LibraryService.*`, `Source/Library/Metadata/*`, `Source/Utilities/AppPaths.*`, `Tests/LibraryTests.cpp` |
 | Streaming | `Source/Engine/**`, `Tests/StreamingTests.cpp` |
 | Intégration (après) | `Source/PluginProcessor.*`, `Source/PluginEditor.*`, `Source/UI/**`, `Tests/EngineTests.cpp` |
+
+## 7. Intégration (processeur, interface)
+
+- `SwellKeysProcessor` tient le `PresetManager` partagé (`juce::SharedResourcePointer`). À chaque changement de
+  bibliothèque, la première instance qui voit le nouveau modèle le lui donne (`setLibraryModel`, ignoré si c'est déjà
+  le même pointeur). Thread de messages uniquement ; `setStateInformation` (tout thread) ne l'utilise pas.
+- `loadPreset (clé)` : lit le preset, règle **chaque** paramètre (valeur du preset, sinon défaut) avec
+  `beginChangeGesture` / `setValueNotifyingHost` / `endChangeGesture` (un paramètre déjà à la bonne valeur n'est pas
+  renvoyé à l'hôte), sélectionne l'instrument, garde clé, nom et un instantané des valeurs appliquées, ajoute la clé
+  aux récents. Instrument absent : silence (chemin « instrument manquant » existant) et `getLoadError()` =
+  « Instrument not found: <id> — Relocate or import the library that contains it. ».
+- `isPresetModified()` compare chaque paramètre à l'instantané (tolérance 1e-4 en valeur normalisée),
+  `resetPreset()` le ré-applique, `saveUserPreset (nom, tags, asNew)` écrit instrument + tous les paramètres +
+  instantané du mapping + catégorie (Save sur un preset non utilisateur = Save As).
+- Premier lancement sans état : premier preset de la vue Library dans l'ordre de navigation (non ajouté aux récents).
+- `processBlock` appelle `voices.setNonRealtime (isNonRealtime())` : en rendu hors ligne, les voix streamées attendent
+  les données au lieu de se couper (rendu identique au rendu RAM, vérifié à 1e-6 près).
+- État v2 (`kStateFormatVersion = 2`) : paramètres APVTS, `instrumentId`, `presetKey`, `presetName`,
+  `presetSnapshot` (JSON id → valeur réelle). À la restauration, les paramètres viennent du projet, jamais du preset.
+  Migration v1 : `presetKey = "inst:" + instrumentId`, nom = nom affiché de l'instrument (ou l'id, corrigé après le
+  scan), instantané = valeurs par défaut. Version future : les champs connus sont lus.
+- Interface : barre de preset (nom, marque « EDITED », catégorie, précédent / suivant dans l'ordre affiché par le
+  navigateur, aléatoire sur le filtre courant, favori, menu Save), navigateur (`UI/Components/BrowserPanel`), page
+  Library & Settings en surimpression (`UI/Components/LibraryPage`), fenêtres de saisie et de confirmation
+  asynchrones ajoutées dans l'éditeur (`UI/Components/Dialogs`, `enterModalState`, jamais `runModalLoop`).
+- Les messages d'erreur de `AppPaths` / `LibraryService` sont en anglais, comme le reste de l'interface.

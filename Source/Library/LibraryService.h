@@ -61,7 +61,7 @@ public:
     juce::File root() const;                           // main library folder
 
     // Libraries (message thread). Each change is saved in Settings.json, then a rescan starts. When one fails,
-    // lastError() says why (French, for the UI). Library files are never touched.
+    // lastError() says why (English, for the UI). Library files are never touched.
     juce::String importLibrary (const juce::File& folder);                      // label of the new library, or ""
     bool removeLibrary (const juce::String& label);                             // imported library; its index is deleted
     bool relocateLibrary (const juce::String& label, const juce::File& folder); // "" = main; label and ids kept

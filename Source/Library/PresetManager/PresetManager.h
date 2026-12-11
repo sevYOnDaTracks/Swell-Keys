@@ -32,6 +32,7 @@ public:
     PresetManager();
 
     void setLibraryModel (std::shared_ptr<const LibraryModel>);   // rebuilds the list
+    const std::shared_ptr<const LibraryModel>& libraryModel() const noexcept { return model; }   // last one given
     void rescanUserPresets();
     juce::File userPresetFolder() const;
     // Tests: keep user presets elsewhere. Empty = default (~/Music/Swell Audio/Swell Keys/User Presets).

@@ -26,6 +26,23 @@ void drawSpacedText (juce::Graphics& g, const juce::String& t, juce::Rectangle<f
     g.drawText (t, r, j, false);
 }
 
+void drawStar (juce::Graphics& g, juce::Rectangle<float> area, bool filled, juce::Colour colour)
+{
+    const auto c = area.getCentre();
+    const float ro = juce::jmin (area.getWidth(), area.getHeight()) * 0.5f, ri = ro * 0.45f;
+    juce::Path star;
+    for (int i = 0; i < 10; ++i)
+    {
+        const float a = juce::MathConstants<float>::pi * (float) i / 5.0f;
+        const auto pt = c.getPointOnCircumference (i % 2 == 0 ? ro : ri, a);
+        if (i == 0) star.startNewSubPath (pt); else star.lineTo (pt);
+    }
+    star.closeSubPath();
+    g.setColour (colour);
+    if (filled) g.fillPath (star);
+    else g.strokePath (star, juce::PathStrokeType (1.3f, juce::PathStrokeType::mitered));
+}
+
 SwellKeysLook::SwellKeysLook()
 {
     using namespace colours;
@@ -48,6 +65,20 @@ SwellKeysLook::SwellKeysLook()
     setColour (juce::Slider::textBoxTextColourId, text);
     setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
     setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
+    setColour (juce::AlertWindow::backgroundColourId, panel);
+    setColour (juce::AlertWindow::textColourId, text);
+    setColour (juce::AlertWindow::outlineColourId, champagne.withAlpha (0.5f));
+    setColour (juce::TextEditor::backgroundColourId, surface);
+    setColour (juce::TextEditor::outlineColourId, border);
+    setColour (juce::TextEditor::focusedOutlineColourId, champagne.withAlpha (0.7f));
+    setColour (juce::ComboBox::backgroundColourId, surface);
+    setColour (juce::ComboBox::outlineColourId, border);
+    setColour (juce::TextButton::textColourOffId, text);
+    setColour (juce::TextButton::textColourOnId, glow);
+    setColour (juce::ToggleButton::textColourId, text);
+    setColour (juce::ToggleButton::tickColourId, champagne);
+    setColour (juce::ToggleButton::tickDisabledColourId, border);
+    setColour (juce::ScrollBar::trackColourId, juce::Colours::transparentBlack);
 }
 
 void SwellKeysLook::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float start, float end, juce::Slider& s)
@@ -103,6 +134,7 @@ void SwellKeysLook::drawButtonBackground (juce::Graphics& g, juce::Button& b, co
     using namespace colours;
     auto r = b.getLocalBounds().toFloat().reduced (0.5f);
     const bool on = b.getToggleState();
+    over = over && b.isEnabled();
     g.setColour (on ? champagne.withAlpha (0.18f) : surface.withAlpha (over ? 1.0f : 0.8f));
     g.fillRoundedRectangle (r, 6.0f);
     g.setColour (on ? champagne : (over ? champagne.withAlpha (0.6f) : border));
@@ -112,7 +144,7 @@ void SwellKeysLook::drawButtonBackground (juce::Graphics& g, juce::Button& b, co
 void SwellKeysLook::drawButtonText (juce::Graphics& g, juce::TextButton& b, bool over, bool)
 {
     using namespace colours;
-    g.setColour (b.getToggleState() ? glow : (over ? text : text.withAlpha (0.85f)));
+    g.setColour (! b.isEnabled() ? textDim.withAlpha (0.6f) : b.getToggleState() ? glow : (over ? text : text.withAlpha (0.85f)));
     drawSpacedText (g, b.getButtonText(), b.getLocalBounds().toFloat(), getTextButtonFont (b, b.getHeight()), 0.08f, juce::Justification::centred);
 }
 
@@ -129,6 +161,12 @@ void SwellKeysLook::drawComboBox (juce::Graphics& g, int w, int h, bool, int, in
     chevron.startNewSubPath (cx - 4.0f, cy - 2.0f); chevron.lineTo (cx, cy + 2.0f); chevron.lineTo (cx + 4.0f, cy - 2.0f);
     g.setColour (champagne);
     g.strokePath (chevron, juce::PathStrokeType (1.5f));
+}
+
+void SwellKeysLook::positionComboBoxText (juce::ComboBox& box, juce::Label& label)
+{
+    label.setBounds (8, 1, box.getWidth() - 34, box.getHeight() - 2);
+    label.setFont (getComboBoxFont (box));
 }
 
 void SwellKeysLook::drawPopupMenuBackground (juce::Graphics& g, int w, int h)

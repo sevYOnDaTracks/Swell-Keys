@@ -21,6 +21,8 @@ juce::Font uiFont (float height, bool bold = false);
 juce::Font displayFont (float height);   // headings: lighter, letter-spaced by the caller
 
 void drawSpacedText (juce::Graphics&, const juce::String&, juce::Rectangle<float>, juce::Font, float kerning, juce::Justification);
+// Five-pointed favourite star centred in 'area' (outline, or filled when 'filled').
+void drawStar (juce::Graphics&, juce::Rectangle<float> area, bool filled, juce::Colour);
 
 class SwellKeysLook : public juce::LookAndFeel_V4
 {
@@ -31,6 +33,7 @@ public:
     void drawButtonText (juce::Graphics&, juce::TextButton&, bool over, bool down) override;
     void drawComboBox (juce::Graphics&, int w, int h, bool down, int bx, int by, int bw, int bh, juce::ComboBox&) override;
     juce::Font getComboBoxFont (juce::ComboBox&) override { return uiFont (14.0f); }
+    void positionComboBoxText (juce::ComboBox&, juce::Label&) override;
     juce::Font getPopupMenuFont() override { return uiFont (15.0f); }
     juce::Font getTextButtonFont (juce::TextButton&, int h) override { return uiFont (juce::jmin (15.0f, (float) h * 0.5f), true); }
     void drawPopupMenuBackground (juce::Graphics&, int w, int h) override;
@@ -38,5 +41,8 @@ public:
     void drawLabel (juce::Graphics&, juce::Label&) override;
     void drawTextEditorOutline (juce::Graphics&, int w, int h, juce::TextEditor&) override;
     void fillTextEditorBackground (juce::Graphics&, int w, int h, juce::TextEditor&) override;
+    juce::Font getAlertWindowTitleFont() override   { return uiFont (18.0f, true); }
+    juce::Font getAlertWindowMessageFont() override { return uiFont (15.0f); }
+    juce::Font getAlertWindowFont() override        { return uiFont (14.0f); }
 };
 }

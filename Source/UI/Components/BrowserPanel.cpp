@@ -1,92 +1,480 @@
 #include "BrowserPanel.h"
+#include "Dialogs.h"
 #include "../Theme/SwellKeysLook.h"
 
 namespace swellkeys::ui
 {
-BrowserPanel::BrowserPanel()
+namespace
 {
-    search.setTextToShowWhenEmpty ("Search instruments...", colours::textDim);
+const char* viewName (PresetManager::View v)
+{
+    switch (v)
+    {
+        case PresetManager::View::library:    return "Library";
+        case PresetManager::View::favourites: return "Favourites";
+        case PresetManager::View::recent:     return "Recent";
+        case PresetManager::View::user:       return "User";
+    }
+    return "";
+}
+
+constexpr int kStarWidth = 30;
+const juce::String kUncategorised ("Uncategorised");
+}
+
+//==============================================================================
+// Four segments: Library / Favourites / Recent / User.
+class BrowserPanel::ViewTabs : public juce::Component
+{
+public:
+    explicit ViewTabs (BrowserPanel& o) : owner (o) {}
+
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (0.5f);
+        g.setColour (colours::surface);
+        g.fillRoundedRectangle (r, 7.0f);
+        g.setColour (colours::border);
+        g.drawRoundedRectangle (r, 7.0f, 1.0f);
+        for (int i = 0; i < 4; ++i)
+        {
+            const auto seg = segment (i);
+            const bool on = (int) owner.view == i;
+            const bool over = hover == i;
+            if (on)
+            {
+                g.setColour (colours::champagne.withAlpha (0.18f));
+                g.fillRoundedRectangle (seg.reduced (2.0f), 5.0f);
+                g.setColour (colours::champagne.withAlpha (0.8f));
+                g.drawRoundedRectangle (seg.reduced (2.0f), 5.0f, 1.0f);
+            }
+            g.setColour (on ? colours::glow : over ? colours::text : colours::textDim);
+            g.setFont (uiFont (12.5f, true));
+            g.drawText (viewName ((PresetManager::View) i), seg, juce::Justification::centred, false);
+        }
+    }
+    void mouseMove (const juce::MouseEvent& e) override { setHover (indexAt (e.x)); }
+    void mouseExit (const juce::MouseEvent&) override   { setHover (-1); }
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        const int i = indexAt (e.x);
+        if (i >= 0 && contains (e.getPosition())) owner.setView ((PresetManager::View) i);
+    }
+
+private:
+    juce::Rectangle<float> segment (int i) const
+    {
+        const float w = (float) getWidth() / 4.0f;
+        return { w * (float) i, 0.0f, w, (float) getHeight() };
+    }
+    int indexAt (int x) const { return juce::jlimit (0, 3, (int) ((float) x / ((float) getWidth() / 4.0f))); }
+    void setHover (int i) { if (i != hover) { hover = i; repaint(); } }
+    BrowserPanel& owner;
+    int hover = -1;
+};
+
+//==============================================================================
+// Multi-select list of every tag, shown in a call-out box under the Tags button.
+class BrowserPanel::TagPicker : public juce::Component, private juce::ListBoxModel
+{
+public:
+    TagPicker (juce::StringArray all, juce::StringArray chosen, std::function<void (const juce::StringArray&)> changed)
+        : tags (std::move (all)), selected (std::move (chosen)), onChange (std::move (changed))
+    {
+        for (auto& t : selected) tags.addIfNotAlreadyThere (t, true);   // a chosen tag no preset has any more
+        list.setModel (this);
+        list.setRowHeight (28);
+        list.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
+        addAndMakeVisible (list);
+        clear.onClick = [this] { selected.clear(); list.repaint(); notify(); };
+        addAndMakeVisible (clear);
+        const int listH = tags.isEmpty() ? 70 : juce::jmin (10, tags.size()) * 28;
+        setSize (250, listH + 48);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        if (! tags.isEmpty()) return;
+        g.setColour (colours::textDim);
+        g.setFont (uiFont (13.5f));
+        g.drawFittedText ("No tags yet. Right-click a preset and choose Edit Tags... to add some.",
+                          getLocalBounds().reduced (12).withTrimmedBottom (40), juce::Justification::centred, 3);
+    }
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (6);
+        clear.setBounds (r.removeFromBottom (32).reduced (0, 2));
+        r.removeFromBottom (4);
+        list.setBounds (r);
+        clear.setEnabled (! selected.isEmpty());
+    }
+
+private:
+    int getNumRows() override { return tags.size(); }
+    void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool) override
+    {
+        if (! juce::isPositiveAndBelow (row, tags.size())) return;
+        const bool on = selected.contains (tags[row], true);
+        auto box = juce::Rectangle<float> (8.0f, (float) h * 0.5f - 7.0f, 14.0f, 14.0f);
+        g.setColour (on ? colours::champagne : colours::border);
+        g.drawRoundedRectangle (box, 3.0f, 1.2f);
+        if (on)
+        {
+            juce::Path tick;
+            tick.startNewSubPath (box.getX() + 3.0f, box.getCentreY());
+            tick.lineTo (box.getX() + 6.0f, box.getBottom() - 3.5f);
+            tick.lineTo (box.getRight() - 3.0f, box.getY() + 3.5f);
+            g.strokePath (tick, juce::PathStrokeType (1.8f));
+        }
+        g.setColour (on ? colours::glow : colours::text);
+        g.setFont (uiFont (14.0f, on));
+        g.drawText (tags[row], 32, 0, w - 38, h, juce::Justification::centredLeft);
+    }
+    void listBoxItemClicked (int row, const juce::MouseEvent&) override
+    {
+        if (! juce::isPositiveAndBelow (row, tags.size())) return;
+        if (selected.contains (tags[row], true)) selected.removeString (tags[row], true);
+        else selected.add (tags[row]);
+        list.repaint();
+        notify();
+    }
+    void notify()
+    {
+        clear.setEnabled (! selected.isEmpty());
+        if (onChange) onChange (selected);
+    }
+
+    juce::StringArray tags, selected;
+    std::function<void (const juce::StringArray&)> onChange;
+    juce::ListBox list;
+    juce::TextButton clear { "Clear tag filter" };
+};
+
+//==============================================================================
+BrowserPanel::BrowserPanel (PresetManager& pm) : presets (pm)
+{
+    tabs = std::make_unique<ViewTabs> (*this);
+    addAndMakeVisible (*tabs);
+
+    search.setTextToShowWhenEmpty ("Search presets...", colours::textDim);
     search.setFont (uiFont (15.0f));
     search.setIndents (14, 8);
-    search.onTextChange = [this] { rebuild(); };
-    search.onEscapeKey = [this] { search.clear(); rebuild(); };
+    search.onTextChange = [this] { rebuildRows(); };
+    search.onEscapeKey = [this] { search.clear(); rebuildRows(); };
     addAndMakeVisible (search);
+
+    categoryBox.setTooltip ("Show one category");
+    categoryBox.onChange = [this]
+    {
+        if (updatingCategories) return;
+        category = categoryBox.getSelectedId() > 1 ? categoryBox.getText() : juce::String();
+        rebuildRows();
+    };
+    addAndMakeVisible (categoryBox);
+
+    tagsButton.setTooltip ("Show presets that have every chosen tag");
+    tagsButton.onClick = [this] { showTagPicker(); };
+    addAndMakeVisible (tagsButton);
+
     list.setModel (this);
     list.setRowHeight (30);
     list.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
     addAndMakeVisible (list);
+    refresh();
 }
 
-void BrowserPanel::setModel (std::shared_ptr<const LibraryModel> m)
+BrowserPanel::~BrowserPanel()
 {
-    model = std::move (m);
-    rebuild();
+    list.setModel (nullptr);
 }
 
-void BrowserPanel::setSelected (const juce::String& id)
+PresetManager::Filter BrowserPanel::getFilter() const
 {
-    if (id == selected) return;
-    selected = id;
-    list.repaint();
+    PresetManager::Filter f;
+    f.view = view;
+    f.text = search.getText().trim();
+    f.category = category;
+    f.tags = tagFilter;
+    return f;
 }
 
-void BrowserPanel::rebuild()
+bool BrowserPanel::isGrouped() const
 {
-    rows.clear();
-    if (model != nullptr)
+    return view == PresetManager::View::library && search.getText().trim().isEmpty();
+}
+
+void BrowserPanel::refresh()
+{
+    updateCategoryBox();
+    updateTagsButton();
+    rebuildRows();
+}
+
+void BrowserPanel::updateCategoryBox()
+{
+    const auto cats = presets.categories();
+    juce::StringArray items { "All categories" };
+    items.addArray (cats);
+    bool same = categoryBox.getNumItems() == items.size();
+    for (int i = 0; same && i < items.size(); ++i) same = categoryBox.getItemText (i) == items[i];
+    const juce::ScopedValueSetter<bool> svs (updatingCategories, true);
+    if (! same)
     {
-        const auto q = search.getText().trim();
-        for (int c = 0; c < (int) model->categories.size(); ++c)
+        categoryBox.clear (juce::dontSendNotification);
+        categoryBox.addItemList (items, 1);
+    }
+    const int index = category.isEmpty() ? 0 : items.indexOf (category, true);
+    if (index < 0) category.clear();   // the category is gone (library removed...)
+    categoryBox.setSelectedItemIndex (juce::jmax (0, index), juce::dontSendNotification);
+}
+
+void BrowserPanel::updateTagsButton()
+{
+    tagsButton.setButtonText (tagFilter.isEmpty() ? juce::String ("Tags") : "Tags (" + juce::String (tagFilter.size()) + ")");
+    tagsButton.setToggleState (! tagFilter.isEmpty(), juce::dontSendNotification);
+}
+
+void BrowserPanel::rebuildRows()
+{
+    const auto filter = getFilter();
+    const auto result = presets.query (filter);
+    entries.clear();
+    entries.reserve (result.size());
+    for (auto* p : result)
+    {
+        Entry e;
+        e.key = p->key; e.name = p->name; e.category = p->categoryDisplay; e.instrumentId = p->instrumentId;
+        e.description = p->description; e.tags = p->tags; e.source = p->source; e.file = p->file; e.available = p->instrumentAvailable;
+        entries.push_back (std::move (e));
+    }
+    resultCount = (int) entries.size();
+
+    rows.clear();
+    groupedOrder.clear();
+    if (isGrouped())
+    {
+        // Category by category, in the library's order (categories only known from preset files come after).
+        auto order = presets.categories();
+        for (auto& e : entries)
+            if (! order.contains (e.category.isEmpty() ? kUncategorised : e.category, true))
+                order.add (e.category.isEmpty() ? kUncategorised : e.category);
+        for (auto& cat : order)
         {
-            const auto& cat = model->categories[(size_t) c];
-            std::vector<int> matches;
-            for (auto i : cat.instruments)
+            std::vector<int> members;
+            for (int i = 0; i < (int) entries.size(); ++i)
             {
-                const auto& inst = model->instruments[(size_t) i];
-                if (q.isEmpty() || inst.displayName.containsIgnoreCase (q) || cat.display.containsIgnoreCase (q)
-                    || inst.tags.joinIntoString (" ").containsIgnoreCase (q))
-                    matches.push_back (i);
+                const auto& c = entries[(size_t) i].category;
+                if ((c.isEmpty() ? kUncategorised : c).equalsIgnoreCase (cat)) members.push_back (i);
             }
-            if (matches.empty()) continue;
-            rows.push_back ({ true, c, -1 });
-            if (q.isEmpty() && collapsed.count (cat.folder) > 0) continue;
-            for (auto i : matches) rows.push_back ({ false, c, i });
+            if (members.empty()) continue;
+            rows.push_back ({ true, cat, (int) members.size(), -1 });
+            for (int i : members) groupedOrder.push_back (entries[(size_t) i]);
+            if (collapsed.count (cat) > 0) continue;
+            for (int i : members) rows.push_back ({ false, cat, 0, i });
         }
     }
+    else
+        for (int i = 0; i < (int) entries.size(); ++i) rows.push_back ({ false, entries[(size_t) i].category, 0, i });
+
     list.updateContent();
+    list.repaint();
+    repaint (countArea);
+    repaint();
+}
+
+int BrowserPanel::rowForKey (const juce::String& key) const
+{
+    for (int i = 0; i < (int) rows.size(); ++i)
+        if (! rows[(size_t) i].header && entries[(size_t) rows[(size_t) i].entry].key == key) return i;
+    return -1;
+}
+
+void BrowserPanel::setCurrentKey (const juce::String& key)
+{
+    if (key == currentKey) return;
+    currentKey = key;
+    // Open the group of the current preset, then show it.
+    if (isGrouped())
+    {
+        juce::String group;
+        for (auto& e : entries)
+            if (e.key == key) { group = e.category.isEmpty() ? kUncategorised : e.category; break; }
+        if (group.isNotEmpty() && collapsed.erase (group) > 0) rebuildRows();
+    }
+    const int row = rowForKey (key);
+    if (row >= 0) list.scrollToEnsureRowIsOnscreen (row);
     list.repaint();
 }
 
+juce::StringArray BrowserPanel::getVisibleKeys() const
+{
+    juce::StringArray keys;
+    for (auto& r : rows) if (! r.header) keys.add (entries[(size_t) r.entry].key);
+    return keys;
+}
+
+juce::String BrowserPanel::relativeKey (const juce::String& current, int delta) const
+{
+    if (! isGrouped()) return presets.relative (current, delta, getFilter());
+    if (groupedOrder.empty()) return {};
+    const int n = (int) groupedOrder.size();
+    int index = -1;
+    for (int i = 0; i < n; ++i) if (groupedOrder[(size_t) i].key == current) { index = i; break; }
+    if (index < 0) return groupedOrder[delta < 0 ? (size_t) (n - 1) : 0].key;
+    return groupedOrder[(size_t) (((index + delta) % n + n) % n)].key;
+}
+
+void BrowserPanel::setView (PresetManager::View v)
+{
+    if (v == view) return;
+    view = v;
+    tabs->repaint();
+    rebuildRows();
+    const int row = rowForKey (currentKey);
+    if (row >= 0) list.scrollToEnsureRowIsOnscreen (row);
+}
+
+void BrowserPanel::setSearchText (const juce::String& t)  { search.setText (t, juce::dontSendNotification); rebuildRows(); }
+void BrowserPanel::setCategory (const juce::String& c)    { category = c; updateCategoryBox(); rebuildRows(); }
+void BrowserPanel::setTagFilter (const juce::StringArray& t) { tagFilter = t; updateTagsButton(); rebuildRows(); }
+
+void BrowserPanel::showTagPicker()
+{
+    juce::Component::SafePointer<BrowserPanel> safe (this);
+    auto picker = std::make_unique<TagPicker> (presets.allTags(), tagFilter, [safe] (const juce::StringArray& chosen)
+    {
+        if (auto* b = safe.getComponent()) b->setTagFilter (chosen);
+    });
+    auto& host = dialogs::hostFor (*this);
+    juce::CallOutBox::launchAsynchronously (std::move (picker), host.getLocalArea (&tagsButton, tagsButton.getLocalBounds()), &host);
+}
+
+void BrowserPanel::showContextMenu (const Entry& e)
+{
+    const bool user = e.source == PresetSource::user;
+    const bool fav = presets.isFavourite (e.key);
+    juce::PopupMenu menu;
+    menu.addSectionHeader (e.name);
+    menu.addItem (1, "Load", e.available || e.source != PresetSource::instrument);
+    menu.addItem (2, fav ? "Remove from Favourites" : "Add to Favourites");
+    menu.addItem (3, "Edit Tags...");
+    if (user)
+    {
+        menu.addSeparator();
+        menu.addItem (4, "Rename...");
+        menu.addItem (5, "Delete...");
+    }
+    if (e.file != juce::File())
+        menu.addItem (6, "Show in Finder", e.file.existsAsFile());
+
+    juce::Component::SafePointer<BrowserPanel> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&list).withMousePosition(), [safe, e] (int r)
+    {
+        auto* b = safe.getComponent();
+        if (b == nullptr || r == 0) return;
+        auto& pm = b->presets;
+        auto& host = dialogs::hostFor (*b);
+        if (r == 1 && b->onLoad) b->onLoad (e.key);
+        else if (r == 2) pm.setFavourite (e.key, ! pm.isFavourite (e.key));
+        else if (r == 3)
+        {
+            dialogs::askForText (host, "Edit Tags", "Your tags for \"" + e.name + "\", separated by commas.",
+                                 { { "Tags", pm.userTags (e.key).joinIntoString (", ") } }, "Save Tags",
+                                 [safe, key = e.key] (const juce::StringArray& v)
+                                 {
+                                     if (auto* bb = safe.getComponent()) bb->presets.setUserTags (key, dialogs::splitTags (v[0]));
+                                 });
+        }
+        else if (r == 4)
+        {
+            dialogs::askForText (host, "Rename Preset", {}, { { "Name", e.name } }, "Rename", [safe, key = e.key] (const juce::StringArray& v)
+            {
+                auto* bb = safe.getComponent();
+                if (bb == nullptr) return;
+                auto& mgr = bb->presets;
+                const auto name = v[0].trim();
+                const auto* before = mgr.find (key);
+                if (name.isEmpty() || before == nullptr || name == before->name) return;
+                std::set<juce::String> userKeys;
+                for (auto& p : mgr.all()) if (p.source == PresetSource::user) userKeys.insert (p.key);
+                if (! mgr.rename (key, name))
+                {
+                    dialogs::inform (dialogs::hostFor (*bb), "Rename Preset", mgr.lastError());
+                    return;
+                }
+                // Same key, unless the file had no id of its own: then it is the user preset that was not there before.
+                juce::String newKey = mgr.find (key) != nullptr ? key : juce::String();
+                if (newKey.isEmpty())
+                    for (auto& p : mgr.all())
+                        if (p.source == PresetSource::user && p.name == name && userKeys.count (p.key) == 0) { newKey = p.key; break; }
+                if (bb->onRenamed && newKey.isNotEmpty()) bb->onRenamed (key, newKey, name);
+            });
+        }
+        else if (r == 5)
+        {
+            dialogs::confirm (host, "Delete Preset", "Move \"" + e.name + "\" to the Trash?", "Delete", [safe, key = e.key]
+            {
+                if (auto* bb = safe.getComponent())
+                    if (! bb->presets.remove (key))
+                        dialogs::inform (dialogs::hostFor (*bb), "Delete Preset", bb->presets.lastError());
+            });
+        }
+        else if (r == 6) e.file.revealToUser();
+    });
+}
+
+//==============================================================================
 void BrowserPanel::paint (juce::Graphics& g)
 {
     g.setColour (colours::panel);
     g.fillRoundedRectangle (getLocalBounds().toFloat(), 10.0f);
     g.setColour (colours::border.withAlpha (0.7f));
     g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 10.0f, 1.0f);
-    if (model != nullptr && model->instruments.empty())
+
+    g.setColour (colours::textDim);
+    g.setFont (uiFont (12.5f));
+    g.drawText (juce::String (resultCount) + (resultCount == 1 ? " preset" : " presets"), countArea, juce::Justification::centredLeft);
+    if (! tagFilter.isEmpty())
+        g.drawText (tagFilter.joinIntoString (", "), countArea.withTrimmedLeft (90), juce::Justification::centredRight);
+
+    if (rows.empty())
     {
-        g.setColour (colours::textDim);
+        juce::String msg;
+        const bool filtered = search.getText().trim().isNotEmpty() || category.isNotEmpty() || ! tagFilter.isEmpty();
+        if (filtered) msg = "No preset matches the search or the filters.";
+        else if (view == PresetManager::View::favourites) msg = "No favourites yet.\nClick the star of a preset to add it.";
+        else if (view == PresetManager::View::recent) msg = "No preset loaded yet.";
+        else if (view == PresetManager::View::user) msg = "No user presets yet.\nUse Save > Save As... in the top bar.";
+        else msg = "No instrument found.\nOpen Library & Settings (gear button) to relocate or import a library.";
         g.setFont (uiFont (14.0f));
-        g.drawFittedText ("No instrument found.\nUse the gear menu: Locate Library...", getLocalBounds().reduced (20).withTrimmedTop (70), juce::Justification::centredTop, 4);
+        g.drawFittedText (msg, list.getBounds().reduced (16).withHeight (80), juce::Justification::centred, 4);
     }
 }
 
 void BrowserPanel::resized()
 {
     auto r = getLocalBounds().reduced (12);
-    search.setBounds (r.removeFromTop (38));
-    r.removeFromTop (10);
+    tabs->setBounds (r.removeFromTop (32));
+    r.removeFromTop (8);
+    search.setBounds (r.removeFromTop (36));
+    r.removeFromTop (8);
+    auto filters = r.removeFromTop (30);
+    tagsButton.setBounds (filters.removeFromRight (88));
+    filters.removeFromRight (8);
+    categoryBox.setBounds (filters);
+    r.removeFromTop (4);
+    countArea = r.removeFromTop (22).reduced (4, 0);
+    r.removeFromTop (2);
     list.setBounds (r);
 }
 
 void BrowserPanel::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool)
 {
-    if (! juce::isPositiveAndBelow (row, (int) rows.size()) || model == nullptr) return;
+    if (! juce::isPositiveAndBelow (row, (int) rows.size())) return;
     const auto& rw = rows[(size_t) row];
-    const auto& cat = model->categories[(size_t) rw.category];
     if (rw.header)
     {
-        const bool open = collapsed.count (cat.folder) == 0 || search.getText().isNotEmpty();
+        const bool open = collapsed.count (rw.category) == 0;
         juce::Path tri;
         const float cx = 10.0f, cy = (float) h * 0.5f;
         if (open) tri.addTriangle (cx - 4, cy - 2, cx + 4, cy - 2, cx, cy + 3);
@@ -94,14 +482,15 @@ void BrowserPanel::paintListBoxItem (int row, juce::Graphics& g, int w, int h, b
         g.setColour (colours::champagne);
         g.fillPath (tri);
         g.setColour (colours::text);
-        drawSpacedText (g, cat.display.toUpperCase(), { 24.0f, 0.0f, (float) w - 70.0f, (float) h }, uiFont (13.5f, true), 0.14f, juce::Justification::centredLeft);
+        drawSpacedText (g, rw.category.toUpperCase(), { 24.0f, 0.0f, (float) w - 70.0f, (float) h }, uiFont (13.5f, true), 0.14f, juce::Justification::centredLeft);
         g.setColour (colours::textDim);
         g.setFont (uiFont (12.5f));
-        g.drawText (juce::String ((int) cat.instruments.size()), w - 40, 0, 30, h, juce::Justification::centredRight);
+        g.drawText (juce::String (rw.count), w - 44, 0, 34, h, juce::Justification::centredRight);
         return;
     }
-    const auto& inst = model->instruments[(size_t) rw.instrument];
-    const bool isSel = inst.id == selected;
+    const auto& e = entries[(size_t) rw.entry];
+    const bool isSel = e.key == currentKey;
+    const bool grouped = isGrouped();
     if (isSel)
     {
         g.setColour (colours::champagne.withAlpha (0.16f));
@@ -109,24 +498,58 @@ void BrowserPanel::paintListBoxItem (int row, juce::Graphics& g, int w, int h, b
         g.setColour (colours::champagne);
         g.fillRoundedRectangle (juce::Rectangle<float> (2.0f, 7.0f, 2.5f, (float) h - 14.0f), 1.0f);
     }
-    g.setColour (isSel ? colours::glow : colours::text.withAlpha (0.88f));
+    const int left = grouped ? 30 : 14;
+    const int nameRight = w - kStarWidth - 4;
+    int catWidth = 0;
+    if (! grouped && e.category.isNotEmpty())
+    {
+        catWidth = juce::jmin (96, juce::roundToInt (juce::GlyphArrangement::getStringWidth (uiFont (11.5f), e.category)) + 8);
+        g.setColour (colours::textDim.withAlpha (e.available ? 1.0f : 0.5f));
+        g.setFont (uiFont (11.5f));
+        g.drawText (e.category, nameRight - catWidth, 0, catWidth, h, juce::Justification::centredRight, true);
+    }
+    auto nameColour = isSel ? colours::glow : colours::text.withAlpha (0.88f);
+    if (! e.available) nameColour = colours::textDim.withAlpha (0.55f);
+    g.setColour (nameColour);
     g.setFont (uiFont (14.5f, isSel));
-    g.drawText (inst.displayName, 34, 0, w - 44, h, juce::Justification::centredLeft);
+    g.drawText (e.name, left, 0, nameRight - catWidth - left - 6, h, juce::Justification::centredLeft, true);
+
+    const bool fav = presets.isFavourite (e.key);
+    drawStar (g, juce::Rectangle<float> ((float) (w - kStarWidth), 0.0f, (float) kStarWidth, (float) h).withSizeKeepingCentre (14.0f, 14.0f),
+              fav, fav ? colours::glow : colours::textDim.withAlpha (0.45f));
 }
 
-void BrowserPanel::listBoxItemClicked (int row, const juce::MouseEvent&)
+void BrowserPanel::listBoxItemClicked (int row, const juce::MouseEvent& e)
 {
-    if (! juce::isPositiveAndBelow (row, (int) rows.size()) || model == nullptr) return;
+    if (! juce::isPositiveAndBelow (row, (int) rows.size())) return;
     const auto rw = rows[(size_t) row];
     if (rw.header)
     {
-        const auto& folder = model->categories[(size_t) rw.category].folder;
-        if (collapsed.count (folder)) collapsed.erase (folder); else collapsed.insert (folder);
-        rebuild();
+        if (e.mods.isPopupMenu()) return;
+        if (collapsed.count (rw.category)) collapsed.erase (rw.category); else collapsed.insert (rw.category);
+        rebuildRows();
         return;
     }
-    selected = model->instruments[(size_t) rw.instrument].id;
-    list.repaint();
-    if (onSelect) onSelect (selected);
+    const auto entry = entries[(size_t) rw.entry];
+    if (e.mods.isPopupMenu()) { showContextMenu (entry); return; }
+    if (e.x >= list.getVisibleRowWidth() - kStarWidth)
+    {
+        presets.setFavourite (entry.key, ! presets.isFavourite (entry.key));   // the change message refreshes the list
+        list.repaintRow (row);
+        return;
+    }
+    if (onLoad) onLoad (entry.key);
+}
+
+juce::String BrowserPanel::getTooltipForRow (int row)
+{
+    if (! juce::isPositiveAndBelow (row, (int) rows.size()) || rows[(size_t) row].header) return {};
+    const auto& e = entries[(size_t) rows[(size_t) row].entry];
+    if (! e.available)
+        return "Instrument not installed: " + e.instrumentId + ". Relocate or import the library that contains it (gear button).";
+    juce::StringArray lines;
+    if (e.description.isNotEmpty()) lines.add (e.description);
+    if (! e.tags.isEmpty()) lines.add ("Tags: " + e.tags.joinIntoString (", "));
+    return lines.joinIntoString ("\n");
 }
 }

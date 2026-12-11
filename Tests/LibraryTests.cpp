@@ -196,12 +196,12 @@ void testPathsAndIndex (const juce::File& base)
     {
         juce::String err;
         const auto l = paths::addExtraLibraryRoot (f, err);
-        check (l.isEmpty() && err.isNotEmpty() && (err.contains ("dossier") || err.contains (u8 ("biblioth\xc3\xa8que"))),
+        check (l.isEmpty() && err.isNotEmpty() && (err.contains ("folder") || err.contains ("library")),
                "rejected: " + what, err);
         return err;
     };
     const auto sameErr = rejected (bankA, "same folder as an imported library");
-    check (sameErr == u8 ("Ce dossier est d\xc3\xa9j\xc3\xa0 dans la biblioth\xc3\xa8que."), "clear French message for a duplicate", sameErr);
+    check (sameErr == "This folder is already in the library.", "clear English message for a duplicate", sameErr);
     rejected (main, "the main library itself");
     rejected (main.getChildFile ("Keys").getChildFile ("Sub"), "a folder that does not exist");
     main.getChildFile ("Inside").createDirectory();

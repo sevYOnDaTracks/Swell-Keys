@@ -3,6 +3,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "Engine/VoiceManager/VoiceManager.h"
 #include "Library/LibraryService.h"
+#include "Library/PresetManager/PresetManager.h"
 #include "Parameters/Parameters.h"
 #include "Licence/SwellLicence.h"
 
@@ -34,15 +35,38 @@ public:
     void setStateInformation (const void*, int) override;
 
     // ---- Instrument selection (message thread / any non-audio thread) ----
-    void selectInstrument (const juce::String& instrumentId);
-    void selectRelative (int delta);                  // previous / next in browser order, wraps around
+    void selectInstrument (const juce::String& instrumentId);   // the instrument alone (parameters untouched)
     juce::String getSelectedInstrumentId() const;
     juce::String getLoadedInstrumentId() const;
+    // Why the selected instrument does not play (empty while it loads or plays). An instrument missing from the
+    // scanned libraries gives "Instrument not found: <id> - Relocate or import the library that contains it."
     juce::String getLoadError() const;
     swellkeys::Instrument::Ptr getLoadedInstrument() const;   // for display only
     bool isLoading() const noexcept { return client->loading.load(); }
     float getLoadProgress() const noexcept { return client->progress.load(); }
     swellkeys::LibraryService& getLibrary() noexcept { return *library; }
+
+    // ---- Presets (message thread only) ----
+    swellkeys::PresetManager& getPresets() noexcept { syncPresetModel(); return *presets; }
+    // Loads a preset: selects its instrument and sets every parameter (preset value, or the default when the preset
+    // does not store it), as host gestures. A preset whose instrument is missing still applies its parameters and
+    // gives silence plus getLoadError(). False (see getPresetError()) when the preset cannot be read.
+    bool loadPreset (const juce::String& key, bool addToRecents = true);
+    void selectInstrumentPreset (const juce::String& instrumentId) { loadPreset ("inst:" + instrumentId); }
+    juce::String getCurrentPresetKey() const;
+    juce::String getCurrentPresetName() const;
+    bool isPresetModified() const;          // a parameter differs from the values the preset applied
+    void resetPreset();                     // re-applies those values
+    // Saves the instrument + every parameter as a user preset. asNew = Save As; otherwise the current user preset is
+    // overwritten (Save As when the current preset is not a user preset). Returns the key, or "" (getPresetError()).
+    juce::String saveUserPreset (const juce::String& name, const juce::StringArray& tags, bool asNew);
+    juce::String getPresetError() const;    // why the last loadPreset / saveUserPreset failed
+    // A user preset was renamed in the browser: the current preset follows when it is that one.
+    void presetRenamed (const juce::String& oldKey, const juce::String& newKey, const juce::String& newName);
+
+    // ---- Streaming statistics (any thread) ----
+    const swellkeys::DiskStreamer& getStreamer() const noexcept { return voices.getStreamer(); }
+    int getStreamingChannelsHeld() const noexcept { return voices.streamingChannelsHeld(); }
 
     // ---- Real measurements for the UI ----
     int getActiveVoices() const noexcept { return activeVoices.load(); }
@@ -56,7 +80,7 @@ public:
     juce::AudioProcessorValueTreeState apvts;
     juce::MidiKeyboardState keyboardState;
 
-    static constexpr int kStateFormatVersion = 1;
+    static constexpr int kStateFormatVersion = 2;   // 2: preset key, name and applied values
 
 private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
@@ -68,9 +92,17 @@ private:
     void renderSegment (juce::AudioBuffer<float>&, int start, int num) noexcept;
     void updateSettings() noexcept;
     void deliver (swellkeys::Instrument::Ptr, const juce::String& id, const juce::String& error);
+    void syncPresetModel();                                 // message thread: gives the current model to the presets
+    using ParamValues = std::map<juce::String, float>;      // parameter id -> real value
+    ParamValues currentValues() const;
+    ParamValues defaultValues() const;
+    void applyValues (const ParamValues&);                  // absent ids -> default, host gestures
+    static juce::String valuesToJson (const ParamValues&);
+    static ParamValues valuesFromJson (const juce::String&);
 
     juce::SharedResourcePointer<swellkeys::LibraryService> library;
     juce::SharedResourcePointer<swell::Licence> licence;
+    juce::SharedResourcePointer<swellkeys::PresetManager> presets;
     std::shared_ptr<swellkeys::LibraryService::Client> client;
 
     // Instrument hand-off: the service thread publishes 'pending' (with one reference held); the audio thread
@@ -101,6 +133,9 @@ private:
 
     mutable juce::CriticalSection uiLock;
     juce::String selectedId, loadedId, loadError;
+    juce::String presetKey, presetName, presetError;
+    ParamValues presetValues;          // what the current preset applied (isPresetModified / resetPreset)
+    bool presetNameFromId = false;     // migrated v1 state restored before the scan: the name is the id for now
     swellkeys::Instrument::Ptr loadedForDisplay;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SwellKeysProcessor)

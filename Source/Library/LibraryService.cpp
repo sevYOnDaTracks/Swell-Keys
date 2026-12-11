@@ -63,7 +63,7 @@ bool LibraryService::removeLibrary (const juce::String& label)
 {
     if (! paths::removeExtraLibraryRoot (label))
     {
-        lastErrorText = juce::String (juce::CharPointer_UTF8 ("Biblioth\xc3\xa8que inconnue : ")) + label;
+        lastErrorText = "Unknown library: " + label;
         return false;
     }
     lastErrorText = {};

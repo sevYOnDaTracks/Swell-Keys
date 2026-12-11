@@ -1,20 +1,11 @@
 #pragma once
 #include "PluginProcessor.h"
 #include "UI/Theme/SwellKeysLook.h"
+#include "UI/Components/IconButton.h"
 #include "UI/Components/KeyboardPanel.h"
 #include "UI/Components/BrowserPanel.h"
+#include "UI/Components/LibraryPage.h"
 #include "UI/Components/LevelMeter.h"
-
-// Vector icon button (chevrons, gear, folder) drawn in the Swell Keys style.
-class IconButton : public juce::Button
-{
-public:
-    enum class Icon { prev, next, gear, dice };
-    IconButton (Icon i, const juce::String& tip) : juce::Button (tip), icon (i) { setTooltip (tip); }
-    void paintButton (juce::Graphics&, bool over, bool down) override;
-private:
-    Icon icon;
-};
 
 // A labelled rotary control attached to a parameter.
 class Knob : public juce::Component
@@ -41,6 +32,14 @@ public:
 
     static constexpr int designWidth = 1440, designHeight = 810;
 
+    // Tests and the screenshot tool.
+    swellkeys::ui::BrowserPanel& getBrowser() noexcept { return browser; }
+    swellkeys::ui::LibraryPage& getLibraryPage() noexcept { return libraryPage; }
+    void showLibraryPage (bool shouldShow);
+    bool isLibraryPageShown() const noexcept { return libraryPage.isVisible(); }
+    void refreshNow();   // what the change messages and the timer do, at once
+    void saveAs();       // Save > Save As... (name and tags dialog)
+
 private:
     // Everything is laid out in the 1440 x 810 design space, then scaled as a whole (sharp: vector drawing).
     class Content : public juce::Component
@@ -49,45 +48,54 @@ private:
         explicit Content (SwellKeysEditor& e) : editor (e) {}
         void paint (juce::Graphics& g) override { editor.paintContent (g); }
         void resized() override { editor.layoutContent(); }
-        void mouseUp (const juce::MouseEvent& e) override { editor.contentClicked (e); }
     private:
         SwellKeysEditor& editor;
     };
 
     void paintContent (juce::Graphics&);
     void layoutContent();
-    void contentClicked (const juce::MouseEvent&);
     void timerCallback() override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
-    void showGearMenu();
-    void showInstrumentMenu();
-    void locateLibrary();
     void refreshInstrumentInfo();
+    void refreshPresetInfo();
+    void loadPreset (const juce::String& key);
+    void stepPreset (int delta);
+    void showSaveMenu();
+    void editTags();
+    void importPresetFile();
+    void showError (const juce::String& title, const juce::String& message);
 
     SwellKeysProcessor& proc;
+    swellkeys::PresetManager& presets;
     swellkeys::ui::SwellKeysLook look;
     Content content { *this };
     juce::Image logo;
 
-    IconButton prevButton { IconButton::Icon::prev, "Previous instrument" };
-    IconButton nextButton { IconButton::Icon::next, "Next instrument" };
-    IconButton randomButton { IconButton::Icon::dice, "Random instrument" };
+    using IconButton = swellkeys::ui::IconButton;
+    IconButton prevButton { IconButton::Icon::prev, "Previous preset (in the browser's list)" };
+    IconButton nextButton { IconButton::Icon::next, "Next preset (in the browser's list)" };
+    IconButton randomButton { IconButton::Icon::dice, "Random preset (from the browser's list)" };
+    IconButton favouriteButton { IconButton::Icon::star, "Add the preset to the favourites" };
     IconButton gearButton { IconButton::Icon::gear, "Library and settings" };
+    swellkeys::ui::MenuButton saveButton { "SAVE" };
     Knob volume, attack, decay, sustain, release, velocity, transpose, fine, bend;
     juce::TextButton linButton { "LIN" }, expButton { "EXP" };
     juce::ComboBox polyphonyBox;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> polyAttachment;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> curveAttachment;
 
     swellkeys::ui::BrowserPanel browser;
+    swellkeys::ui::LibraryPage libraryPage;
     swellkeys::ui::SwellKeyboard keyboard;
     swellkeys::ui::LevelMeter meter;
     juce::TooltipWindow tooltips { this, 600 };
     std::unique_ptr<juce::FileChooser> chooser;
 
-    juce::Rectangle<int> headerArea, presetArea, stageArea, rightArea, keyboardArea, statusArea;
+    juce::Rectangle<int> headerArea, presetArea, stageArea, rightArea, keyboardArea, statusArea, pageArea;
     juce::String shownId, instName, instCategory, instDetails, statusText;
+    juce::String shownPresetKey, presetName, presetCategory;
+    bool presetModified = false;
     juce::uint32 lastTick = 0;
+    int liveCounter = 0;
     juce::Random random;
     juce::ComponentBoundsConstrainer constrainer;
 };

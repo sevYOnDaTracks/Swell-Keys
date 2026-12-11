@@ -27,6 +27,8 @@ int main (int argc, char* argv[])
     auto support = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("swellkeys-render-support");
     swellkeys::paths::setSupportFolderOverride (support);
     swellkeys::paths::setLibraryRootOverride (juce::File (argv[1]));
+    juce::SharedResourcePointer<swellkeys::PresetManager> presets;   // never the user's own preset folder
+    presets->setUserPresetFolderOverride (support.getChildFile ("User Presets"));
     const juce::File outDir (argv[2]);
     outDir.createDirectory();
     const juce::String filter = argc > 3 ? juce::String (argv[3]) : juce::String();
@@ -86,7 +88,9 @@ int main (int argc, char* argv[])
         }
         auto file = outDir.getChildFile (inst.id.replaceCharacter ('/', '-') + ".wav");
         file.deleteFile();
-        std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (file), sr, 2, 24, {}, 0));
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+        auto w = wav.createWriterFor (stream, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (2).withBitsPerSample (24));
+        if (w == nullptr) { std::cout << "cannot write " << file.getFullPathName() << std::endl; continue; }
         w->writeFromAudioSampleBuffer (out, 0, total);
         std::cout << inst.id << "  peak " << juce::Decibels::gainToDecibels (out.getMagnitude (0, total)) << " dBFS  -> " << file.getFullPathName() << std::endl;
         juce::MidiBuffer off; off.addEvent (juce::MidiMessage::allSoundOff (1), 0); p.processBlock (block, off);

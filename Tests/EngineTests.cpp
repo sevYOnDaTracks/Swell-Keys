@@ -1,14 +1,17 @@
 // Swell Keys - offline engine tests.
-// Usage: SwellKeysTests [library folder] [--quick]
+// Usage: SwellKeysTests [library folder] [--quick] [--report file.md] [--screenshots folder]
 // Without a folder, the library tests use $SWELL_KEYS_LIBRARY, else they are skipped (synthetic tests still run).
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "PluginProcessor.h"
+#include "PluginEditor.h"
+#include "UI/Components/Dialogs.h"
 #include "Engine/SampleMapping/NoteNames.h"
 #include "Engine/SampleEngine/InstrumentLoader.h"
 #include "Engine/SampleEngine/SampleAnalysis.h"
 #include "Utilities/AppPaths.h"
 #include "TestCommon.h"
+#include <thread>
 
 #if JUCE_MAC
  #include <CoreFoundation/CoreFoundation.h>
@@ -625,9 +628,11 @@ static void testLibrary (const juce::File& root, bool quick)
     }
 }
 
+static void exerciseEditor (SwellKeysProcessor&, const juce::String& what);
+
 static void testProcessor (const juce::File& root, bool quick)
 {
-    section ("Plugin processor with the real library");
+    section ("Plugin processor with the real library (" + root.getFileName() + ")");
     SwellKeysProcessor p;
     p.setPlayConfigDetails (0, 2, 48000, 512);
     p.prepareToPlay (48000, 512);
@@ -791,6 +796,406 @@ static void testProcessor (const juce::File& root, bool quick)
         check (q2.getLoadedInstrumentId() == target && q2.getSelectedInstrumentId() == target && b.getMagnitude (0, 0, 512) > 0.0f,
                "offline render right after restore plays the restored instrument", q2.getLoadedInstrumentId());
     }
+
+    section ("Presets with the real library");
+    {
+        auto& pm = p.getPresets();
+        check (pm.count() >= (int) m->instruments.size(), "one preset per instrument at least", juce::String (pm.count()) + " presets, "
+               + juce::String ((int) m->instruments.size()) + " instruments, " + juce::String (pm.categories().size()) + " categories");
+        int ok = 0;
+        const int step = quick ? 6 : 1;
+        for (size_t i = 0; i < m->instruments.size(); i += (size_t) step)
+            ok += p.loadPreset ("inst:" + m->instruments[i].id) && p.getSelectedInstrumentId() == m->instruments[i].id && ! p.isPresetModified();
+        check (ok == (int) ((m->instruments.size() + (size_t) step - 1) / (size_t) step), "every instrument preset loads (instrument selected, not modified)");
+        check (loadInto (p, pianoId, 48000, 256) && p.loadPreset ("inst:" + pianoId) && p.getCurrentPresetName() == m->find (pianoId)->displayName,
+               "instrument preset name = instrument display name", p.getCurrentPresetName());
+        renderProcessor (p, { { 0, juce::MidiMessage::allSoundOff (1) } }, 4800, 256);
+        exerciseEditor (p, "real library");
+    }
+}
+
+//==============================================================================
+// Phase 3 integration: presets in the processor, state v2, streaming offline, editor. Synthetic library (temp folder).
+static bool writeSineWav (const juce::File& f, int midiNote, double seconds)
+{
+    f.getParentDirectory().createDirectory();
+    f.deleteFile();
+    std::unique_ptr<juce::OutputStream> out = f.createOutputStream();
+    if (out == nullptr) return false;
+    juce::WavAudioFormat wav;
+    auto writer = wav.createWriterFor (out, juce::AudioFormatWriterOptions().withSampleRate (48000.0).withNumChannels (2).withBitsPerSample (16));
+    if (writer == nullptr) return false;
+    const int n = (int) (seconds * 48000.0);
+    juce::AudioBuffer<float> b (2, n);
+    const double hz = 440.0 * std::pow (2.0, (midiNote - 69) / 12.0);
+    for (int i = 0; i < n; ++i)
+    {
+        const auto v = 0.4f * (float) std::sin (juce::MathConstants<double>::twoPi * hz * i / 48000.0) * (float) std::exp (-0.4 * i / 48000.0);
+        b.setSample (0, i, v); b.setSample (1, i, v * 0.9f);
+    }
+    return writer->writeFromAudioSampleBuffer (b, 0, n);
+}
+
+static float realValue (SwellKeysProcessor& p, const char* id) { return p.apvts.getRawParameterValue (id)->load(); }
+static void setReal (SwellKeysProcessor& p, const char* id, float v)
+{
+    auto* prm = p.apvts.getParameter (id);
+    prm->setValueNotifyingHost (prm->convertTo0to1 (v));
+}
+
+static juce::MemoryBlock stateWith (const juce::ValueTree& tree)
+{
+    juce::MemoryBlock mb;
+    if (auto xml = tree.createXml()) juce::AudioProcessor::copyXmlToBinary (*xml, mb);
+    return mb;
+}
+
+static int countView (PresetManager& pm, PresetManager::View v)
+{
+    PresetManager::Filter f; f.view = v;
+    return (int) pm.query (f).size();
+}
+
+static void exerciseEditor (SwellKeysProcessor& p, const juce::String& what)
+{
+    std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+    auto* se = dynamic_cast<SwellKeysEditor*> (ed.get());
+    check (se != nullptr, "editor created (" + what + ")");
+    if (se == nullptr) return;
+    se->setSize (SwellKeysEditor::designWidth, SwellKeysEditor::designHeight);
+    pumpMessages (100);
+    auto& pm = p.getPresets();
+    auto& b = se->getBrowser();
+    bool counts = true;
+    for (auto v : { PresetManager::View::library, PresetManager::View::favourites, PresetManager::View::recent, PresetManager::View::user })
+    {
+        b.setView (v);
+        counts &= b.getResultCount() == countView (pm, v);
+    }
+    b.setView (PresetManager::View::library);
+    const auto shown = b.getVisibleKeys();
+    counts &= shown.size() == b.getResultCount();
+    check (counts, "browser counts match the queries in every view (" + what + ")", juce::String (b.getResultCount()) + " presets in Library");
+    if (shown.size() > 1)
+        check (b.relativeKey (shown[0], 1) == shown[1] && b.relativeKey (shown[0], -1) == shown[shown.size() - 1],
+               "previous / next follow the order shown, wrapping (" + what + ")");
+    // Search, category, tags: whatever they show matches the preset manager's query.
+    bool filters = true;
+    const auto cats = pm.categories();
+    for (auto& text : { juce::String ("a"), juce::String ("zzzz-no-match"), juce::String() })
+    {
+        b.setSearchText (text);
+        for (auto& c : juce::StringArray { juce::String(), cats.isEmpty() ? juce::String() : cats[0] })
+        {
+            b.setCategory (c);
+            PresetManager::Filter f = b.getFilter();
+            filters &= b.getResultCount() == (int) pm.query (f).size() && f.category == c && f.text == text;
+        }
+    }
+    const auto tags = pm.allTags();
+    b.setTagFilter (tags.isEmpty() ? juce::StringArray { "no-such-tag" } : juce::StringArray { tags[0] });
+    filters &= b.getResultCount() == (int) pm.query (b.getFilter()).size();
+    b.setTagFilter ({});
+    b.setCategory ({});
+    b.setSearchText ({});
+    check (filters, "search, category and tag filters show the query results (" + what + ")");
+    se->showLibraryPage (true);
+    pumpMessages (250);
+    check (se->isLibraryPageShown(), "Library & Settings page opens (" + what + ")");
+    se->showLibraryPage (false);
+    p.editorBeingDeleted (ed.get());
+    ed.reset();
+    check (true, "editor destroyed without crash (" + what + ")");
+}
+
+static void testPresetsInProcessor()
+{
+    section ("Presets in the processor (synthetic library)");
+    auto base = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("swellkeys-presets-processor");
+    base.deleteRecursively();
+    auto lib = base.getChildFile ("Library");
+    const juce::String idA = "Alpha/Sine A", idB = "Alpha/Sine B", idC = "Beta/Sine C";
+    bool written = true;
+    for (auto& id : { idA, idB, idC })
+    {
+        const auto name = id.fromFirstOccurrenceOf ("/", false, false);
+        int k = 0;
+        for (auto note : { "C4", "C5", "C6" })
+            written &= writeSineWav (lib.getChildFile (id).getChildFile (name + " " + note + ".wav"), 48 + 12 * k++, 2.0);
+    }
+    lib.getChildFile (idA).getChildFile ("Soft.skpreset").replaceWithText (
+        R"({ "format": "swellkeys.preset", "formatVersion": 1, "name": "Soft Sine", "tags": ["soft"], "instrument": { "id": "Alpha/Sine A" }, "parameters": { "release": 1.2 } })");
+    check (written, "synthetic library written (3 instruments, 2 categories, 1 library preset)");
+
+    const auto savedSupport = paths::supportFolder();
+    paths::setSupportFolderOverride (base.getChildFile ("Support"));   // fresh Settings.json and UserData.json
+    paths::setLibraryRootOverride (lib);
+    juce::SharedResourcePointer<PresetManager> shared;
+    shared->userData().reload();
+
+    {
+        SwellKeysProcessor p;
+        p.setPlayConfigDetails (0, 2, 48000, 256);
+        p.prepareToPlay (48000, 256);
+        check (waitFor ([&] { return p.getLibrary().hasScanned() && p.getCurrentPresetKey().isNotEmpty(); }, 30000), "library scanned, a preset loaded at first launch");
+        auto& pm = p.getPresets();
+        auto m = p.getLibrary().model();
+        juce::String firstKey;
+        for (auto& info : pm.all()) if (info.source != PresetSource::user) { firstKey = info.key; break; }
+        check (pm.count() == (int) m->instruments.size() + (int) m->presetFiles.size() && pm.count() == 4, "preset count from the library (3 instruments + 1 preset file)", juce::String (pm.count()));
+        check (p.getCurrentPresetKey() == firstKey && p.getCurrentPresetName() == pm.find (firstKey)->name && ! p.isPresetModified(),
+               "first launch: first preset of the library view in browse order", p.getCurrentPresetKey());
+        check (pm.recents().isEmpty(), "the automatic first preset is not added to the recents");
+        check (loadInto (p, p.getSelectedInstrumentId(), 48000, 256), "its instrument loads", p.getLoadError());
+
+        // loadPreset: stored values + defaults for the parameters the preset does not store.
+        PresetData d;
+        d.name = "Bright Sine";
+        d.instrumentId = idB;
+        d.parameters = { { params::id::attack, 1.5f }, { params::id::transpose, 5.0f }, { params::id::envCurve, 0.0f } };
+        const auto brightKey = pm.saveNew (d);
+        setReal (p, params::id::release, 3.0f);
+        setReal (p, params::id::velocitySens, 40.0f);
+        check (brightKey.isNotEmpty() && p.loadPreset (brightKey), "loadPreset (user preset)", p.getPresetError());
+        check (std::abs (realValue (p, params::id::attack) - 1.5f) < 1e-3f && realValue (p, params::id::transpose) == 5.0f
+               && realValue (p, params::id::envCurve) == 0.0f, "preset values applied (attack 1.5 s, transpose +5, linear curve)");
+        check (std::abs (realValue (p, params::id::release) - 0.45f) < 1e-3f && std::abs (realValue (p, params::id::velocitySens) - 85.0f) < 1e-3f,
+               "parameters absent from the preset go back to their defaults", juce::String (realValue (p, params::id::release)));
+        check (p.getSelectedInstrumentId() == idB && p.getCurrentPresetKey() == brightKey && p.getCurrentPresetName() == "Bright Sine",
+               "preset instrument selected, key and name exposed");
+        check (pm.recents().size() == 1 && pm.recents()[0] == brightKey, "loaded preset added to the recents");
+        check (! p.isPresetModified(), "not modified right after loading");
+        setReal (p, params::id::decay, 7.0f);
+        check (p.isPresetModified(), "modified after a parameter change");
+        p.resetPreset();
+        check (! p.isPresetModified() && std::abs (realValue (p, params::id::decay) - 2.0f) < 1e-3f, "Reset Preset restores the preset's values");
+
+        // Library preset (read only file in the library).
+        juce::String libKey;
+        for (auto& info : pm.all()) if (info.source == PresetSource::library) libKey = info.key;
+        check (libKey.startsWith ("lib:") && p.loadPreset (libKey) && std::abs (realValue (p, params::id::release) - 1.2f) < 1e-3f
+               && realValue (p, params::id::transpose) == 0.0f && p.getSelectedInstrumentId() == idA, "library preset loads (its value + defaults)", libKey);
+
+        // Save As, Save (overwrite), Save of a non-user preset (= Save As), reload in a fresh processor.
+        p.loadPreset (brightKey);
+        setReal (p, params::id::sustain, 50.0f);
+        const auto mine = p.saveUserPreset ("My Sine", { "warm", "soft" }, true);
+        const auto* mineInfo = pm.find (mine);
+        check (mine.startsWith ("user:") && mineInfo != nullptr && mineInfo->file.isAChildOf (pm.userPresetFolder()) && p.getCurrentPresetKey() == mine
+               && p.getCurrentPresetName() == "My Sine" && ! p.isPresetModified(), "Save As writes a user preset and makes it current", p.getPresetError());
+        setReal (p, params::id::sustain, 25.0f);
+        check (p.isPresetModified(), "modified after Save As + change");
+        const auto again = p.saveUserPreset ("My Sine", { "warm", "soft" }, false);
+        PresetData back;
+        juce::String err;
+        check (again == mine && countView (pm, PresetManager::View::user) == 2 && pm.load (mine, back, err)
+               && std::abs (back.parameters[params::id::sustain] - 25.0f) < 1e-3f && back.instrumentId == idB && back.mapping.size() == 3
+               && back.tags.contains ("warm") && back.category == "Alpha" && ! p.isPresetModified(),
+               "Save overwrites the current user preset (same key, new values, mapping snapshot, tags, category)", err);
+        p.loadPreset (firstKey);
+        const auto fromInst = p.saveUserPreset ("From Instrument", {}, false);
+        check (fromInst.isNotEmpty() && fromInst != mine && countView (pm, PresetManager::View::user) == 3, "Save on an instrument preset creates a new user preset");
+        {
+            SwellKeysProcessor q;
+            check (q.loadPreset (mine) && std::abs (realValue (q, params::id::sustain) - 25.0f) < 1e-3f && q.getSelectedInstrumentId() == idB
+                   && std::abs (realValue (q, params::id::attack) - 1.5f) < 1e-3f, "saved preset reloads in a fresh processor");
+        }
+
+        // State v2: parameters come from the project, not from the preset.
+        p.loadPreset (mine);
+        setReal (p, params::id::attack, 3.0f);
+        juce::MemoryBlock st;
+        p.getStateInformation (st);
+        {
+            auto xml = juce::AudioProcessor::getXmlFromBinary (st.getData(), (int) st.getSize());
+            check (xml != nullptr && xml->getIntAttribute ("stateFormatVersion") == SwellKeysProcessor::kStateFormatVersion && SwellKeysProcessor::kStateFormatVersion == 2,
+                   "state format version 2");
+            SwellKeysProcessor q;
+            q.setStateInformation (st.getData(), (int) st.getSize());
+            check (std::abs (realValue (q, params::id::attack) - 3.0f) < 1e-3f && std::abs (realValue (q, params::id::sustain) - 25.0f) < 1e-3f,
+                   "state v2 keeps the changed parameters (not reset to the preset's)", juce::String (realValue (q, params::id::attack)));
+            check (q.getCurrentPresetKey() == mine && q.getCurrentPresetName() == "My Sine" && q.getSelectedInstrumentId() == idB && q.isPresetModified(),
+                   "state v2 restores the preset key, name and its values (still shown as modified)");
+            q.resetPreset();
+            check (std::abs (realValue (q, params::id::attack) - 1.5f) < 1e-3f && ! q.isPresetModified(), "Reset after restore goes back to the saved preset");
+        }
+        // Migration of a phase 2 state (version 1: only the instrument and the parameters).
+        p.loadPreset (firstKey);
+        setReal (p, params::id::attack, 0.25f);
+        {
+            auto v1 = p.apvts.copyState();
+            v1.setProperty ("stateFormatVersion", 1, nullptr);
+            v1.setProperty ("instrumentId", idC, nullptr);
+            for (auto prop : { "presetKey", "presetName", "presetSnapshot" }) v1.removeProperty (prop, nullptr);
+            const auto mb = stateWith (v1);
+            SwellKeysProcessor q;
+            q.setStateInformation (mb.getData(), (int) mb.getSize());
+            check (q.getCurrentPresetKey() == "inst:" + idC && q.getCurrentPresetName() == m->find (idC)->displayName && q.getSelectedInstrumentId() == idC,
+                   "v1 state: instrument preset of its instrument, display name", q.getCurrentPresetName());
+            check (std::abs (realValue (q, params::id::attack) - 0.25f) < 1e-3f && q.isPresetModified(), "v1 state: parameters kept, modified vs the defaults");
+            p.resetPreset();
+            auto v1Default = p.apvts.copyState();
+            v1Default.setProperty ("stateFormatVersion", 1, nullptr);
+            v1Default.setProperty ("instrumentId", idC, nullptr);
+            const auto mb2 = stateWith (v1Default);
+            SwellKeysProcessor q2;
+            q2.setStateInformation (mb2.getData(), (int) mb2.getSize());
+            check (! q2.isPresetModified(), "v1 state with default parameters: not modified");
+            auto v1Unknown = v1Default;
+            v1Unknown.setProperty ("instrumentId", "Nowhere/Gone", nullptr);
+            const auto mb3 = stateWith (v1Unknown);
+            SwellKeysProcessor q3;
+            q3.setStateInformation (mb3.getData(), (int) mb3.getSize());
+            check (q3.getCurrentPresetKey() == "inst:Nowhere/Gone" && q3.getCurrentPresetName() == "Nowhere/Gone", "v1 state of an unknown instrument: name = id");
+            auto future = v1Default;
+            future.setProperty ("stateFormatVersion", 99, nullptr);
+            future.setProperty ("presetKey", mine, nullptr);
+            future.setProperty ("presetName", "My Sine", nullptr);
+            future.setProperty ("presetSnapshot", "{\"attack\": 1.5}", nullptr);
+            future.setProperty ("somethingNew", "x", nullptr);
+            const auto mb4 = stateWith (future);
+            SwellKeysProcessor q4;
+            q4.setStateInformation (mb4.getData(), (int) mb4.getSize());
+            check (q4.getCurrentPresetKey() == mine && q4.getCurrentPresetName() == "My Sine" && q4.isPresetModified(), "future state version: known fields read");
+        }
+
+        // Preset whose instrument is missing: parameters applied, silence, clear error.
+        PresetData ghost;
+        ghost.name = "Ghost";
+        ghost.instrumentId = "Nowhere/Gone";
+        ghost.parameters = { { params::id::release, 2.0f } };
+        const auto ghostKey = pm.saveNew (ghost);
+        check (ghostKey.isNotEmpty() && pm.find (ghostKey) != nullptr && ! pm.find (ghostKey)->instrumentAvailable, "preset of a missing instrument listed as unavailable");
+        check (p.loadPreset (ghostKey) && std::abs (realValue (p, params::id::release) - 2.0f) < 1e-3f, "it still loads its parameters");
+        waitFor ([&] { return ! p.isLoading(); }, 10000);
+        auto out = renderProcessor (p, { { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100) } }, 4800, 256);
+        const auto err2 = p.getLoadError();
+        check (peakOf (out) == 0.0f && err2.startsWith ("Instrument not found: Nowhere/Gone") && err2.contains ("Relocate or import"),
+               "missing instrument: silence and a clear error", err2);
+        renderProcessor (p, { { 0, juce::MidiMessage::allSoundOff (1) } }, 2400, 256);
+        check (p.loadPreset (mine) && loadInto (p, idB, 48000, 256), "back to a preset whose instrument exists");
+        out = renderProcessor (p, { { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100) } }, 96000, 256);   // 1.5 s attack
+        check (peakOf (out) > 0.01f && p.getLoadError().isEmpty(), "it plays again, error cleared", "peak " + juce::String (peakOf (out), 3));
+        renderProcessor (p, { { 0, juce::MidiMessage::allSoundOff (1) } }, 9600, 256);
+
+        // Offline render with streaming 'always' (streamer paused at first: only the non-realtime wait makes it exact).
+        {
+            auto& library = p.getLibrary();
+            const auto savedOptions = library.loadOptions();
+            p.loadPreset (firstKey);
+            auto renderNote = [&]
+            {
+                std::vector<float> r;
+                auto l = renderProcessor (p, { { 0, juce::MidiMessage::noteOn (1, 62, (juce::uint8) 110) }, { 48000, juce::MidiMessage::noteOff (1, 62) } }, 72000, 256, &r);
+                l.insert (l.end(), r.begin(), r.end());
+                renderProcessor (p, { { 0, juce::MidiMessage::allSoundOff (1) } }, 4800, 256);
+                return l;
+            };
+            auto reload = [&]
+            {
+                p.selectInstrument (idA);
+                const bool ok = waitFor ([&] { return ! p.isLoading() && p.getLoadedInstrumentId() == idA; }, 30000);
+                juce::AudioBuffer<float> b (2, 256); juce::MidiBuffer mb;
+                p.processBlock (b, mb);
+                return ok;
+            };
+            p.setNonRealtime (true);
+            LoadOptions ram = savedOptions; ram.streaming = StreamingMode::off;
+            library.setLoadOptions (ram);
+            check (reload() && p.getLoadedInstrument()->streamedSampleCount() == 0, "instrument loaded in RAM (streaming off)");
+            const auto inRam = renderNote();
+            LoadOptions disk = savedOptions; disk.streaming = StreamingMode::always; disk.preloadFrames = 4096;
+            library.setLoadOptions (disk);
+            const bool streamed = reload() && p.getLoadedInstrument()->streamedSampleCount() == 3;
+            check (streamed, "same instrument loaded with streaming 'always' (4096 preload frames)");
+            juce::SharedResourcePointer<DiskStreamer> streamer;
+            streamer->resetStatistics();
+            streamer->setPausedForTesting (true);
+            std::thread resume ([&] { juce::Thread::sleep (300); streamer->setPausedForTesting (false); });
+            const auto fromDisk = renderNote();
+            resume.join();
+            float maxDiff = 0.0f;
+            for (size_t i = 0; i < juce::jmin (inRam.size(), fromDisk.size()); ++i) maxDiff = juce::jmax (maxDiff, std::abs (inRam[i] - fromDisk[i]));
+            check (streamed && inRam.size() == fromDisk.size() && peakOf (inRam) > 0.01f && maxDiff <= 1.0e-6f && streamer->underruns() == 0,
+                   "offline render streamed from disk = render from RAM (processBlock passes isNonRealtime to the voices)",
+                   "max diff " + juce::String (maxDiff, 9) + ", underruns " + juce::String (streamer->underruns()));
+            p.setNonRealtime (false);
+            library.setLoadOptions (savedOptions);
+            reload();
+        }
+
+        // Favourites + editor.
+        pm.setFavourite (brightKey, true);
+        pm.setFavourite (libKey, true);
+        exerciseEditor (p, "synthetic library");
+    }
+    // Clean up: user presets, temporary support folder.
+    for (auto& f : shared->userPresetFolder().findChildFiles (juce::File::findFiles, true, "*.skpreset")) f.deleteFile();
+    shared->rescanUserPresets();
+    paths::setSupportFolderOverride (savedSupport);
+    paths::setLibraryRootOverride ({});
+    shared->userData().reload();
+    base.deleteRecursively();
+}
+
+//==============================================================================
+// UI captures: SwellKeysTests <library> --screenshots <folder>
+static void snapshot (juce::Component& c, const juce::File& file)
+{
+    auto img = c.createComponentSnapshot (c.getLocalBounds(), true, 1.0f);
+    file.deleteFile();
+    juce::FileOutputStream os (file);
+    const bool ok = os.openedOk() && juce::PNGImageFormat().writeImageToStream (img, os);
+    check (ok, "screenshot " + file.getFullPathName(), juce::String (img.getWidth()) + " x " + juce::String (img.getHeight()));
+}
+
+static void takeScreenshots (const juce::File& root, const juce::File& outDir)
+{
+    section ("UI screenshots");
+    outDir.createDirectory();
+    paths::setLibraryRootOverride (root);
+    SwellKeysProcessor p;
+    p.setPlayConfigDetails (0, 2, 48000, 512);
+    p.prepareToPlay (48000, 512);
+    check (waitFor ([&] { return p.getLibrary().hasScanned() && p.getCurrentPresetKey().isNotEmpty(); }, 60000), "library scanned, preset loaded");
+    waitFor ([&] { return ! p.isLoading(); }, 60000);
+    std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+    auto* se = dynamic_cast<SwellKeysEditor*> (ed.get());
+    if (se == nullptr) { check (false, "editor"); return; }
+    se->setSize (SwellKeysEditor::designWidth, SwellKeysEditor::designHeight);
+    se->refreshNow();
+    pumpMessages (300);
+    snapshot (*ed, outDir.getChildFile ("main-library.png"));
+
+    auto& pm = p.getPresets();
+    std::vector<juce::String> keys;
+    for (auto& info : pm.all()) if (info.source == PresetSource::instrument) keys.push_back (info.key);
+    if (keys.size() > 5) { pm.setFavourite (keys[1], true); pm.setFavourite (keys[5], true); }
+    pumpMessages (100);
+    se->getBrowser().setView (PresetManager::View::favourites);
+    se->refreshNow();
+    pumpMessages (200);
+    snapshot (*ed, outDir.getChildFile ("browser-favourites.png"));
+
+    se->getBrowser().setView (PresetManager::View::library);
+    se->getBrowser().setSearchText ("piano");
+    se->refreshNow();
+    pumpMessages (200);
+    snapshot (*ed, outDir.getChildFile ("browser-search.png"));
+    se->getBrowser().setSearchText ({});
+
+    se->showLibraryPage (true);
+    pumpMessages (500);
+    snapshot (*ed, outDir.getChildFile ("library-settings.png"));
+    se->showLibraryPage (false);
+
+    // A changed setting ("edited" mark) and the Save As dialog (an AlertWindow inside the editor).
+    setReal (p, params::id::attack, 0.2f);
+    se->saveAs();
+    pumpMessages (300);
+    snapshot (*ed, outDir.getChildFile ("save-as-dialog.png"));
+    swellkeys::ui::dialogs::closeAll (*se);
+    p.editorBeingDeleted (ed.get());
 }
 
 static void writeMappingReport (const juce::File& root, const juce::File& outFile)
@@ -822,10 +1227,30 @@ int main (int argc, char* argv[])
     args.removeString ("--quick");
     juce::String reportPath;
     for (int i = 0; i < args.size(); ++i) if (args[i] == "--report") { reportPath = args[i + 1]; args.removeRange (i, 2); break; }
+    juce::String screenshotPath;
+    for (int i = 0; i < args.size(); ++i) if (args[i] == "--screenshots") { screenshotPath = args[i + 1]; args.removeRange (i, 2); break; }
 
     auto support = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("swellkeys-test-support");
     support.deleteRecursively();
     paths::setSupportFolderOverride (support);
+    // Every processor shares one preset manager: its user presets go to a temporary folder for the whole run
+    // (the real ~/Music/Swell Audio/Swell Keys/User Presets is never read or written by the tests).
+    auto userPresets = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("swellkeys-test-user-presets");
+    userPresets.deleteRecursively();
+    juce::SharedResourcePointer<PresetManager> sharedPresets;
+    sharedPresets->setUserPresetFolderOverride (userPresets);
+    sharedPresets->setMoveToTrash (false);
+
+    if (screenshotPath.isNotEmpty())
+    {
+        juce::File root (args.isEmpty() ? juce::SystemStats::getEnvironmentVariable ("SWELL_KEYS_LIBRARY", {}) : args[0]);
+        if (! root.isDirectory()) { std::cout << "--screenshots needs the library folder\n"; return 2; }
+        takeScreenshots (root, juce::File::getCurrentWorkingDirectory().getChildFile (screenshotPath));
+        support.deleteRecursively();
+        userPresets.deleteRecursively();
+        std::cout << "\n" << passed << " passed, " << failed << " failed\n";
+        return failed == 0 ? 0 : 1;
+    }
 
     testNoteNames();
     testKeyMapAndEnvelope();
@@ -841,6 +1266,7 @@ int main (int argc, char* argv[])
         runStreamingTests (libraryOrNone, quick);
         paths::setLibraryRootOverride ({});
     }
+    testPresetsInProcessor();
     if (root.isDirectory())
     {
         paths::setLibraryRootOverride (root);
@@ -852,6 +1278,7 @@ int main (int argc, char* argv[])
         std::cout << "\n(library tests skipped: pass the library folder or set SWELL_KEYS_LIBRARY)\n";
 
     support.deleteRecursively();
+    userPresets.deleteRecursively();
     std::cout << "\n" << passed << " passed, " << failed << " failed\n";
     for (auto& f : failures) std::cout << "  FAILED: " << f << "\n";
     return failed == 0 ? 0 : 1;

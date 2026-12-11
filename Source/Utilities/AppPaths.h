@@ -43,7 +43,7 @@ struct LibraryRootSetting
 };
 std::vector<LibraryRootSetting> libraryRoots();
 // Import Library: adds 'folder' as an extra library and returns its label (the folder name, made unique with
-// " 2", " 3"...). Returns "" and a French message in 'error' if the folder is not a directory, is already a
+// " 2", " 3"...). Returns "" and an English message in 'error' if the folder is not a directory, is already a
 // library, or is inside / contains another library.
 juce::String addExtraLibraryRoot (const juce::File& folder, juce::String& error);
 // Removes an imported library from the list (no file of the library is touched). False if the label is unknown.

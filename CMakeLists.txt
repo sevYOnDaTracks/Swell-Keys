@@ -101,6 +101,9 @@ set(SWELL_KEYS_SOURCES
     Source/UI/Components/KeyboardPanel.cpp
     Source/UI/Components/BrowserPanel.cpp
     Source/UI/Components/LevelMeter.cpp
+    Source/UI/Components/IconButton.cpp
+    Source/UI/Components/Dialogs.cpp
+    Source/UI/Components/LibraryPage.cpp
     Source/Licence/SwellLicence.cpp)
 
 target_sources(SwellKeys PRIVATE ${SWELL_KEYS_SOURCES})

@@ -57,21 +57,21 @@ juce::var extrasToVar (const std::vector<LibraryRootSetting>& extras)
 
 juce::String describe (const LibraryRootSetting& r)
 {
-    return r.label.isEmpty() ? fr ("la biblioth\xc3\xa8que principale") : fr ("\xc2\xab ") + r.label + fr (" \xc2\xbb");
+    return r.label.isEmpty() ? fr ("the main library") : fr ("\"") + r.label + fr ("\"");
 }
 
-// Empty if 'folder' can become a library next to 'others', else the reason (French, shown as is in the UI).
+// Empty if 'folder' can become a library next to 'others', else the reason (English, shown as is in the UI).
 juce::String checkFolder (const juce::File& folder, const std::vector<LibraryRootSetting>& others)
 {
-    if (! folder.isDirectory()) return fr ("Ce dossier est introuvable ou n'est pas un dossier.");
+    if (! folder.isDirectory()) return fr ("This folder cannot be found or is not a folder.");
     const auto f = canonical (folder);
     for (auto& o : others)
     {
         if (o.folder == juce::File()) continue;   // main library not chosen yet
         const auto g = canonical (o.folder);
-        if (f == g) return fr ("Ce dossier est d\xc3\xa9j\xc3\xa0 dans la biblioth\xc3\xa8que.");
-        if (f.isAChildOf (g)) return fr ("Ce dossier est d\xc3\xa9j\xc3\xa0 dans la biblioth\xc3\xa8que : il se trouve \xc3\xa0 l'int\xc3\xa9rieur de ") + describe (o) + ".";
-        if (g.isAChildOf (f)) return fr ("Ce dossier contient d\xc3\xa9j\xc3\xa0 ") + describe (o) + fr (" : choisissez un dossier qui ne contient pas une autre biblioth\xc3\xa8que.");
+        if (f == g) return fr ("This folder is already in the library.");
+        if (f.isAChildOf (g)) return fr ("This folder is already in the library: it is inside ") + describe (o) + ".";
+        if (g.isAChildOf (f)) return fr ("This folder already contains ") + describe (o) + fr (": choose a folder that does not contain another library.");
     }
     return {};
 }
@@ -200,7 +200,7 @@ juce::String addExtraLibraryRoot (const juce::File& folder, juce::String& error)
     extras.push_back ({ folder, label });
     if (! updateSettings ([&] (juce::DynamicObject& o) { o.setProperty ("extraLibraryRoots", extrasToVar (extras)); }))
     {
-        error = fr ("Impossible d'enregistrer les r\xc3\xa9glages (Settings.json).");
+        error = fr ("The settings could not be saved (Settings.json).");
         return {};
     }
     return label;
@@ -221,7 +221,7 @@ bool relocateLibraryRoot (const juce::String& label, const juce::File& folder, j
     const juce::ScopedLock sl (settingsLock());
     auto roots = libraryRoots();
     auto self = std::find_if (roots.begin(), roots.end(), [&] (auto& r) { return r.label == label; });
-    if (self == roots.end()) { error = fr ("Biblioth\xc3\xa8que inconnue : ") + label; return false; }
+    if (self == roots.end()) { error = fr ("Unknown library: ") + label; return false; }
     roots.erase (self);
     error = checkFolder (folder, roots);
     if (error.isNotEmpty()) return false;
@@ -235,7 +235,7 @@ bool relocateLibraryRoot (const juce::String& label, const juce::File& folder, j
         for (auto& e : extras) if (e.label == label) e.folder = folder;
         ok = updateSettings ([&] (juce::DynamicObject& o) { o.setProperty ("extraLibraryRoots", extrasToVar (extras)); });
     }
-    if (! ok) error = fr ("Impossible d'enregistrer les r\xc3\xa9glages (Settings.json).");
+    if (! ok) error = fr ("The settings could not be saved (Settings.json).");
     return ok;
 }
 }
