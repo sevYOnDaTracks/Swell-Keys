@@ -638,6 +638,9 @@ void testSwap (bool quick)
         auto real = base;
         real.lengthSeconds *= 1.03f;
         feed (real, 400);
+        // Wall-clock based: on a loaded machine the worker and JUCE's loader thread can need longer. Keep feeding
+        // (still the same settings: no further build may happen) until the IR runs alone, up to 3 s more.
+        for (int extra = 0; extra < 30 && ! f.isImpulseReady(); ++extra) feed (real, 100);
         const int b2 = f.impulseBuildCount();
         check (b1 == b0 && b2 == b0 + 1 && f.isImpulseReady() && f.currentImpulseSamples() == (int) std::lround (real.lengthSeconds * sr),
                "changes under the tolerances (length 1 %, tone 0.5 %) build nothing; a 3 % change builds once",

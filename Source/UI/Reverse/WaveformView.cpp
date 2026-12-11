@@ -168,10 +168,20 @@ void WaveformView::ensurePeaks()
     maxs.assign ((size_t) columns, 0.0f);
     const double span = (double) juce::jmax ((juce::int64) 1, s.endFrame);
     const juce::int64 resident = juce::jmin (s.numFrames, s.endFrame);
+    // Each column covers at least 20 ms (centred on it): with columns shorter than the tone's period, the min/max of
+    // each column would catch only part of a cycle and draw a false beating pattern (moire) over a steady note.
+    const auto minSpan = (juce::int64) std::ceil (0.02 * (s.sampleRate > 0.0 ? s.sampleRate : 44100.0));
     for (int c = 0; c < columns; ++c)
     {
-        const auto a = (juce::int64) ((double) c / columns * span);
-        const auto b = juce::jmin (resident, juce::jmax (a + 1, (juce::int64) ((double) (c + 1) / columns * span)));
+        auto a = (juce::int64) ((double) c / columns * span);
+        auto b = juce::jmax (a + 1, (juce::int64) ((double) (c + 1) / columns * span));
+        if (b - a < minSpan)
+        {
+            const auto grow = (minSpan - (b - a)) / 2;
+            a = juce::jmax ((juce::int64) 0, a - grow);
+            b = b + grow;
+        }
+        b = juce::jmin (resident, b);
         float lo = 0.0f, hi = 0.0f;
         for (int ch = 0; ch < juce::jmax (1, s.numChannels); ++ch)
             for (auto i = a; i < b; ++i)

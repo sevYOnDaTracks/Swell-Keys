@@ -3,11 +3,13 @@
 Instrument virtuel multisample (JUCE 8, C++17) : VST3, Audio Unit et application Standalone, macOS Apple Silicon
 (Windows VST3 et Universal Binary prévus par le CMake).
 
-**État : phase 3 terminée** — moteur multisample jouable sur les 34 instruments réels, gestionnaire de presets
+**État : phase 5 (Reverse) terminée** — moteur multisample jouable sur les instruments réels, gestionnaire de presets
 complet (recherche, favoris, récents, tags, presets utilisateur), bibliothèques multiples, cache et streaming disque,
-page Library & Settings, clavier 88 touches, ADSR, licence Swell, et les deux premiers effets (Delay et Reverb, zone
-EFFECTS de la page principale). Les autres effets, le Reverse, le mode SWELL et la page MIDI viennent dans les phases
-suivantes (voir « Feuille de route »). Rien n'est simulé : chaque contrôle visible agit.
+page Library & Settings, clavier 88 touches, ADSR, licence Swell, illustrations, et le Reverse complet : lecture des
+samples à l'envers ou en ping-pong dans les voix, Tempo Reverse FX calé sur le tempo du DAW, Reverse Reverb ; effets
+dans un rack horizontal (Reverse, Delay, Reverse Reverb, Reverb) et une page **Reverse**. Les autres effets, le mode
+SWELL et la page MIDI viennent dans les phases suivantes (voir « Feuille de route »). Rien n'est simulé : chaque
+contrôle visible agit.
 
 ## Compiler, tester, installer
 
@@ -25,7 +27,9 @@ Autres outils (dans `build/…_artefacts/Release/`) :
   bandeau et les vignettes du navigateur) avec la vraie bibliothèque ; presets et
   réglages dans des dossiers temporaires.
 - `SwellKeysHostTest <Swell Keys.vst3> [<Swell Keys.component>]` — charge le VST3 et l'AU installés comme un DAW.
-- `SwellKeysRender <bibliothèque> <dossier> [filtre] [fréquence]` — joue une phrase sur chaque instrument (WAV 24 bits) + capture de l'interface.
+- `SwellKeysRender <bibliothèque> <dossier> [filtre] [fréquence] [--reverse]` — joue une phrase sur chaque instrument (WAV 24 bits) + capture de l'interface ;
+  `--reverse` ajoute les versions Reverse, Ping-Pong, Tempo Reverse, Reverse Reverb et tout ensemble.
+- `SwellKeysTests <bibliothèque> --reverse-only [--quick]` — seulement les tests du Reverse (phase 5).
 - Sanitizers : `cmake -B build-asan -DSWELL_SANITIZE=address` (ou `undefined`).
 
 Résultats mesurés et défauts corrigés : `Documentation/TEST_REPORT.md`.
@@ -49,6 +53,8 @@ Résultats mesurés et défauts corrigés : `Documentation/TEST_REPORT.md`.
   chargent (Reverb Hall HQ 16 %, 1,8 s ; Delay 1/8D synchro, feedback 20 %, mix 9 %, Ping-Pong). Ils ajoutent
   environ −14 dB d'énergie sous le signal sec pendant la note (mesuré sur les instruments réels, voir
   `Documentation/TEST_REPORT.md`). Un preset enregistré avec ses effets (éteints compris) garde ses valeurs.
+- Les paramètres du Reverse (`rvs*`, `rfx*`, `rrv*`) sont enregistrés dans les presets et les projets ; un preset ou
+  un projet qui ne les contient pas les remet aux valeurs par défaut (tout éteint, lecture Forward).
 - Projet DAW (état v2) : paramètres du projet (jamais remplacés par ceux du preset), clé, nom et valeurs du preset
   (pour « EDITED » et Reset). Les projets de la phase 2 (v1) sont migrés vers le preset de leur instrument. Un projet
   enregistré avant l'arrivée des effets les rouvre éteints (le mix ne change pas).
@@ -70,9 +76,42 @@ Résultats mesurés et défauts corrigés : `Documentation/TEST_REPORT.md`.
 - Rapport de mapping : Library & Settings → Write Mapping Report, ou `Documentation/MAPPING_REPORT.md`.
 - Guide pour ajouter des instruments : `Documentation/ADDING_INSTRUMENTS.md`.
 
+## Reverse
+
+Le retournement se fait **à la lecture** : les fichiers de la bibliothèque ne sont jamais réécrits. Rien n'est inversé
+« dans le futur » : ce qui demanderait l'audio à venir est soit pris dans le sample (Sample Reverse), soit joué avec un
+segment de retard (Tempo Reverse), soit annoncé honnêtement (latence rapportée au DAW avec Grid Align).
+
+- **Sample Reverse** (dans les voix, aucune latence) : modes Forward / Reverse / Ping-Pong, choisis dans le bandeau de
+  l'instrument (pilule PLAYBACK) ou sur la page Reverse. Chaque note part de la fin utile du sample (dernier point à
+  −60 dB du pic, analysé et mis en cache dans l'index sous la clé `uend`) et remonte jusqu'à l'attaque. Start / End,
+  Length (secondes, Full ou division synchronisée au tempo), Fade In / Fade Out, Loop avec crossfade, Mix
+  Forward/Reverse (lissé en direct ; les autres réglages sont pris à la note). Les samples de release jouent toujours
+  à l'endroit. Par défaut : Forward ; Length 3 s (Full laisserait un long silence avant la montée sur un piano de 15 s) ;
+  Mix 100 % (un mode de lecture, pas un effet).
+- **Instruments en streaming** : les têtes de lecture à l'envers lisent seulement la RAM. Le processeur demande une
+  version « reverse-resident » de l'instrument (8 s gardées en RAM après le début de chaque sample, réduites sous un
+  budget de 1 Go, jamais sous 1,5 s) ; en attendant, la page affiche « Preparing reverse… » et les voix se limitent à
+  ce qui est déjà en RAM. Le thread audio n'attend jamais.
+- **Tempo Reverse FX** (module REVERSE du rack) : le segment *k* rejoue le segment *k−1* à l'envers. Grille calée sur
+  les mesures du DAW quand Sync est actif et que le transport joue (1/32 à 4 mesures, ou Free), sinon libre, ou ancrée
+  sur la note quand Continuous est éteint. Fade In / Fade Out, crossfade, Mix. Latence 0 par défaut (le son retourné
+  arrive honnêtement un segment plus tard) ; **Grid Align** rapporte au DAW une latence d'un segment (au plus 4 s) et
+  retarde le son sec d'autant.
+- **Reverse Reverb** : vraie reverb inversée sans latence (convolution d'une réponse impulsionnelle générée, montante
+  et décorrélée en stéréo) : une montée suit chaque note puis s'arrête. Length (ou division synchronisée), Pre-delay,
+  Tone, Fade, Mix. Pas de montée *avant* la note (il faudrait le futur : c'est le rôle du Sample Reverse).
+- Ordre : voix (Sample Reverse) → Tempo Reverse → Delay → Reverse Reverb → Reverb → volume. Les deux effets inversés
+  sont éteints par défaut (Mix 50 % quand on les allume) ; Delay et Reverb restent allumés en léger.
+- **Interface** : rack horizontal de modules (power, nom, contrôles essentiels, visuel). Delay et Reverb s'ouvrent en
+  grand éditeur au centre (clic sur le nom ou le chevron, Échap pour fermer) ; Reverse et Reverse Reverb ouvrent la page
+  Reverse sur leur section. Le rack défile horizontalement (chevrons, points, molette) quand les modules de la phase 6
+  ne tiennent plus. Page **Reverse** : forme d'onde du sample de la touche jouée avec le segment réellement lu
+  (calculé par le moteur), poignées Start / End, et les trois sections Sample Reverse, Tempo Reverse, Reverse Reverb.
+
 ## Illustrations
 
-- Le bandeau de l'instrument (au-dessus de Delay / Reverb) affiche l'illustration du preset en cours, et chaque
+- Le bandeau de l'instrument (au-dessus du rack d'effets) affiche l'illustration du preset en cours, et chaque
   catégorie du navigateur une vignette. Sans image : le bandeau vectoriel habituel.
 - Images intégrées au plugin : `Resources/Illustrations/*.jpg` (JPEG 1280 px, compilés par `juce_add_binary_data` ; une
   nouvelle image est prise au build suivant). Les originaux PNG restent dans `Assets/Illustrations/` (non versionnés).
@@ -94,12 +133,14 @@ Source/
   PluginEditor         interface 1440×810 vectorielle mise à l'échelle (60–150 %), barre de preset, menu Save
   Engine/SampleMapping NoteNames (noms de fichiers), KeyMap (plages de touches / vélocités / round robin)
   Engine/SampleEngine  Instrument (audio en RAM, 16 bits conservés), InstrumentLoader, SampleAnalysis (début, niveau, YIN)
-  Engine/VoiceManager  Envelope (ADSR lin/exp), Voice (Hermite 4 points), VoiceManager (polyphonie, vol de voix, pédale)
+  Engine/VoiceManager  Envelope (ADSR lin/exp), Voice (Hermite 4 points, têtes Reverse / Ping-Pong), VoiceManager (polyphonie, vol de voix, pédale)
+  Engine/ReverseEngine ReverseTypes (modes, divisions), SampleReverse (segment lu, calcul partagé par le moteur et la page)
+  Engine/Effects       EffectsChain (ordre, veille, latence), TempoReverseEngine, Delay, ReverseReverbEngine, Reverb
   Library/             LibraryScanner, WavMetadata, LibraryIndex (cache JSON), DisplayNames, LibraryService (thread partagé),
                        PresetManager (presets, favoris, récents, tags)
   Engine/Streaming     DiskStreamer (lecture disque des longs samples, rendu hors ligne exact)
   Parameters/          paramètres automatisables à identifiants stables
-  UI/                  thème Swell Keys (LookAndFeel), navigateur de presets, page Library & Settings, fenêtres
+  UI/                  thème Swell Keys (LookAndFeel), navigateur de presets, rack d'effets (UI/Rack), page Reverse (UI/Reverse), page Library & Settings, fenêtres
                        asynchrones (aucune boucle modale), clavier, vu-mètre, Illustrations (images par nom + cache)
   Licence/             module de licence commun Swell (Ed25519)
 ```
@@ -117,9 +158,9 @@ Identifiants : fabricant `Swel`, plugin `Skys`, bundle `fr.swell-audio.keys`, li
 | 1 Audit | machine, bibliothèque, licences, risques (`Documentation/AUDIT.md`) | fait |
 | 2 Premier instrument | moteur multisample, MIDI, polyphonie, ADSR, sustain, VST3/AU/Standalone | fait |
 | 3 Bibliothèque complète | presets JSON, favoris, récents, tags, import, streaming si besoin | fait |
-| 4 Interface principale | 6 pages, illustrations, réglages d'échelle, roues pitch/mod | en cours : illustrations faites (bandeau, vignettes) |
-| 5 Reverse | sample reverse / ping-pong, tempo reverse FX, reverse reverb | à faire |
-| 6 Effets | rack de 15 effets | en cours : Delay et Reverb faits (`Source/Engine/Effects`) |
+| 4 Interface principale | 6 pages, illustrations, réglages d'échelle, roues pitch/mod | en cours : illustrations, onglets Instrument / Reverse faits |
+| 5 Reverse | sample reverse / ping-pong, tempo reverse FX, reverse reverb, synchro tempo, latence compensée (Grid Align), page Reverse | fait (reste : validation AU / auval et test dans un DAW, voir `Documentation/TEST_REPORT.md`) |
+| 6 Effets | rack de 15 effets | en cours : rack horizontal en place ; Delay, Reverb, Reverse (Tempo Reverse FX) et Reverse Reverb faits |
 | 7 Sound design | macro SWELL, matrice de modulation, LFO, contrôles par catégorie | à faire |
 | 8 MIDI & sauvegarde | MIDI learn, courbe de vélocité (presets utilisateur : faits en phase 3) | à faire |
 | 9 Optimisation | CPU multi-instances, streaming, profilage | à faire |

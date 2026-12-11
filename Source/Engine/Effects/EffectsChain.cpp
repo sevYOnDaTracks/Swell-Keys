@@ -129,12 +129,14 @@ void EffectsChain::process (float* left, float* right, int numSamples, const FxS
 {
     if (! prepared || numSamples <= 0) return;
     tempoReverse.beginBlock (context, numSamples);   // every host block (transport tracking), even when everything is off
+    // Every host block too: a Length / Tone / Fade / Pre-delay change made while every effect is off is built and
+    // installed now (the engine only polls its worker and advances a pending swap on silence: output untouched).
+    reverseReverb.setSettings (s.reverseReverb);
     if (! s.tempoReverse.on && ! s.delayOn && ! s.reverseReverbOn && ! s.reverbOn
         && ! tempoReverse.isRunning() && ! delayStage.running && ! reverseReverbStage.running && ! reverbStage.running)
         return;   // bit-exact dry
 
     delay.setSettings (s.delay);
-    reverseReverb.setSettings (s.reverseReverb);
     reverb.setSettings (s.reverb);
     // How long a silent tail must last before the stage may sleep: longer than any gap between two echoes.
     const int delayHold = (int) ((juce::jmax (s.delay.timeSeconds, delay.currentDelaySeconds()) + 0.1f) * (float) sr);

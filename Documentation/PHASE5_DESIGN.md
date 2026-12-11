@@ -692,3 +692,22 @@ What the scaffold delivered, and where it differs from or adds to the contract a
 
 **Pending, to switch on after package A merges.**
 - R6 asserts the request path (a separate reverse-resident version is requested and delivered, running notes unaffected, no request loop). Its last assertion, `reverseResidentSeconds > 0` on the delivered version, needs the loader part of package A: it is printed as `[pending]` while `kLoaderHonoursReverseResidency` (top of `Tests/ReverseTests.cpp`) is false. The integrator sets it to true after merging A.
+
+---
+
+## 10. Integration notes (state after merging A, B, C and D)
+
+Merged on the scaffold `e7de801` in the order A (`25f6976`), B (`4b47c21`), C (`1248461`), D (`9d32827`). The packages touched disjoint files: no textual conflict. The output level work of `main` (limiter, `LevelTests`) and the later `main` commits (owner's defaults, Geist typography) are **not** in this branch (see §9): they still have to be merged.
+
+**Integrator changes.**
+- `EffectsChain::process` calls `reverseReverb.setSettings` before the bit-exact early exit (package C's request): a Length / Tone / Fade / Pre-delay change made while every effect is off is built and installed at once. The engine only polls its worker and advances a pending swap on silence; the output buffers are not touched (R4 still byte-identical).
+- `Tests/ReverseTests.cpp` R7, end to end on the real library (only with a library): fortissimo chord on the first-launch instrument (full run: the first instrument of every category) in Forward / Reverse / Ping-Pong / with Tempo Reverse FX synced to a 120 BPM transport / with the Reverse Reverb / all together, offline and paced in real time; toggles during a held chord; a streamed instrument ('always', memory guard at its 1.5 s floor) in Reverse, Ping-Pong and Mix 50 %, offline = paced real time with zero underruns.
+- `WaveformView`: each peak column covers at least 20 ms. With two columns per design pixel, a 4 s sample gave columns shorter than one period of a mid-range note, and the min/max drew a false beating pattern over a steady note (seen on the real Rhodes screenshot).
+- `Tests/ReverseReverbTests.cpp` C7b: the wait for the new IR (400 ms of wall clock) failed once on a loaded machine; it now keeps feeding the engine for up to 3 s more, with the same build-count checks.
+- `Tools/Render.cpp --reverse`: Reverse, Ping-Pong, Tempo Reverse, Reverse Reverb and all-together renders of each instrument, to listen to.
+
+**Package deviations from this contract (accepted).**
+- A: user fades are linear; the internal fade is at least 2 ms and the loop crossfade at most half the segment. `Voice::Start::semis` and `StreamContext::reverseMix` added; `LoadOptions::reverseResidentBudgetBytes` (default 1 GiB) lets tests lower the budget. R6's tones are 10 s (a 6 s tone is entirely resident with 8 s reverse residency). `Instrument::reverseResidentSeconds` is set whenever the option is above 0.
+- B: a second 1-byte-per-frame gate buffer (13.9 MB per instance at 48 kHz instead of 12.3 MB) keeps the delayed dry path intact when the effect is switched off with Grid Align on. Sleep and idle use an exact "nothing audible left to play" test instead of fixed 2·S timers (worst case 2·S + crossfade + 20 ms gate). Note-ons are ignored while off; in the stopped, note-anchored mode a note during a capture joins it. A transport start counts as a jump only on the synced grid. Sync off with a musical division free-runs at the current tempo (only Free uses `rfxFreeMs`). In the synced grid the host tempo is limited to 1–3000 BPM (30–300 for free-running lengths, latency and tail).
+- C: the convolution is split: the first 2P samples of the IR in `juce::dsp::Convolution` (NonUniform 1024), the rest in its own evenly spread partitioned engine (P ≈ 43 ms), measured 4.2 % of the block at 8 s / 192 kHz instead of JUCE's 2.2 ms spikes. The input history survives an IR change (Length / Tone changes no longer restart the swell). New IRs are loaded into JUCE from the audio thread through a lock-free slot (JUCE requires loads synchronised with `process`). The rise reaches 0 dB at the start of the fade (test C1), not at T.
+- D: module widths 188 / 172 / 186 / 168 (sum still 738); the Reverse module's readout is in its body; switches on the Reverse page have their label on the right; chain positions are 10 / 20 / 30 / 40 (phase 6 inserts between them); the old two-effect `EffectsPanel` became the single-effect detail panel.

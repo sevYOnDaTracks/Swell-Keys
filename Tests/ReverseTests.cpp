@@ -531,11 +531,357 @@ void testIndexKey()
                && LibraryIndex::formatVersion == 1,
            "\"uend\" round trips; absent = unknown (0); index format version still 1 (manual roots survive in both directions)");
 }
+
+//==============================================================================
+// R7 (integrator): end to end through the processor on the real library. A fortissimo chord on real instruments in
+// Forward, Reverse and Ping-Pong, with Tempo Reverse FX synced to a 120 BPM transport and with the Reverse Reverb,
+// offline and paced in real time (one block per block period, by absolute deadline, like a host); the light Delay /
+// Reverb of the instrument preset stay on. Also effect toggles in the middle of held notes (no click) and a streamed
+// instrument ('always') in Reverse / Ping-Pong / Mix 50 %. Measured: finite, peak, level against Forward, underruns,
+// offline = real time, the largest high-frequency step around each toggle.
+class TransportHead : public juce::AudioPlayHead
+{
+public:
+    double bpm = 120.0, ppq = 0.0;
+    bool playing = true;
+    juce::Optional<PositionInfo> getPosition() const override
+    {
+        PositionInfo info;
+        info.setBpm (bpm);
+        info.setIsPlaying (playing);
+        info.setPpqPosition (ppq);
+        info.setPpqPositionOfLastBarStart (std::floor (ppq / 4.0) * 4.0);
+        info.setBarCount ((juce::int64) std::floor (ppq / 4.0));
+        info.setTimeSignature (juce::AudioPlayHead::TimeSignature { 4, 4 });
+        return info;
+    }
+};
+
+struct Action { int at; std::function<void()> run; };
+
+// Renders 'total' samples at 48 kHz; the transport advances with the samples; actions run before the block that
+// contains their sample (as a host applies automation at block boundaries). paced: one block per block period.
+Stereo renderE2E (SwellKeysProcessor& p, TransportHead& head, const std::vector<std::pair<int, juce::MidiMessage>>& events,
+                  std::vector<Action> actions, int total, bool paced, int block = 512)
+{
+    Stereo out;
+    out.l.resize ((size_t) total);
+    out.r.resize ((size_t) total);
+    juce::AudioBuffer<float> buf (2, block);
+    const double t0 = juce::Time::getMillisecondCounterHiRes();
+    const double ppq0 = head.ppq;
+    for (int pos = 0; pos < total; pos += block)
+    {
+        const int n = juce::jmin (block, total - pos);
+        for (auto& a : actions) if (a.at >= pos && a.at < pos + n && a.run) { a.run(); a.run = nullptr; }
+        buf.setSize (2, n, false, false, true);
+        juce::MidiBuffer midi;
+        for (auto& [t, m] : events) if (t >= pos && t < pos + n) midi.addEvent (m, t - pos);
+        head.ppq = ppq0 + (double) pos * head.bpm / (60.0 * 48000.0);
+        p.processBlock (buf, midi);
+        std::copy (buf.getReadPointer (0), buf.getReadPointer (0) + n, out.l.begin() + pos);
+        std::copy (buf.getReadPointer (1), buf.getReadPointer (1) + n, out.r.begin() + pos);
+        if (paced)
+        {
+            const double deadline = t0 + 1000.0 * (double) (pos + n) / 48000.0;
+            const double now = juce::Time::getMillisecondCounterHiRes();
+            if (deadline > now) juce::Thread::sleep ((int) (deadline - now));
+        }
+    }
+    head.ppq = ppq0 + (double) total * head.bpm / (60.0 * 48000.0);
+    return out;
+}
+
+bool allFinite (const Stereo& s)
+{
+    for (size_t i = 0; i < s.l.size(); ++i) if (! std::isfinite (s.l[i]) || ! std::isfinite (s.r[i])) return false;
+    return true;
+}
+
+float peakOf (const Stereo& s)
+{
+    float m = 0.0f;
+    for (size_t i = 0; i < s.l.size(); ++i) m = juce::jmax (m, std::abs (s.l[i]), std::abs (s.r[i]));
+    return m;
+}
+
+double rmsOf (const Stereo& s, size_t from, size_t to)
+{
+    return std::sqrt (0.5 * (rms (s.l, from, to) * rms (s.l, from, to) + rms (s.r, from, to) * rms (s.r, from, to)));
+}
+
+float maxDiff (const Stereo& a, const Stereo& b)
+{
+    float m = 0.0f;
+    for (size_t i = 0; i < juce::jmin (a.l.size(), b.l.size()); ++i) m = juce::jmax (m, std::abs (a.l[i] - b.l[i]), std::abs (a.r[i] - b.r[i]));
+    return m;
+}
+
+// Largest |second difference| (the high-frequency part a click adds) over [from, to), both channels.
+float maxCurvature (const Stereo& s, int from, int to)
+{
+    float m = 0.0f;
+    from = juce::jmax (2, from);
+    to = juce::jmin ((int) s.l.size(), to);
+    for (int i = from; i < to; ++i)
+    {
+        const size_t k = (size_t) i;
+        m = juce::jmax (m, std::abs (s.l[k] - 2.0f * s.l[k - 1] + s.l[k - 2]), std::abs (s.r[k] - 2.0f * s.r[k - 1] + s.r[k - 2]));
+    }
+    return m;
+}
+
+juce::String dbText (double g) { return juce::String (juce::Decibels::gainToDecibels (g, -150.0), 1); }
+
+struct E2EConfig
+{
+    const char* name;
+    reverse::Mode mode;
+    bool tempoFx, reverseReverb;
+    float sampleMix = 100.0f;
+};
+
+void applyConfig (SwellKeysProcessor& p, const E2EConfig& c)
+{
+    setParam (p, params::id::rvsMode, (float) c.mode);
+    setParam (p, params::id::rvsMix, c.sampleMix);
+    setParam (p, params::id::rfxOn, c.tempoFx ? 1.0f : 0.0f);
+    setParam (p, params::id::rfxSync, 1.0f);
+    setParam (p, params::id::rfxDivision, 3.0f);   // 1/4
+    setParam (p, params::id::rrvOn, c.reverseReverb ? 1.0f : 0.0f);
+}
+
+std::vector<std::pair<int, juce::MidiMessage>> ffChord (int centreKey, int onAt, int offAt)
+{
+    std::vector<std::pair<int, juce::MidiMessage>> ev;
+    for (int d : { -12, -5, 0, 4, 7, 12 })
+        ev.push_back ({ onAt, juce::MidiMessage::noteOn (1, juce::jlimit (0, 127, centreKey + d), (juce::uint8) 127) });
+    for (int d : { -12, -5, 0, 4, 7, 12 })
+        ev.push_back ({ offAt, juce::MidiMessage::noteOff (1, juce::jlimit (0, 127, centreKey + d)) });
+    return ev;
+}
+
+// A fresh processor on the instrument preset of 'id' (its light Delay / Reverb), transport at bar 0.
+std::unique_ptr<SwellKeysProcessor> freshOn (const juce::String& id, TransportHead& head, bool offline)
+{
+    auto p = std::make_unique<SwellKeysProcessor>();
+    p->setPlayConfigDetails (0, 2, 48000, 512);
+    p->prepareToPlay (48000, 512);
+    p->setNonRealtime (offline);
+    p->setPlayHead (&head);
+    waitUntil ([&] { return p->getLibrary().hasScanned() && p->getCurrentPresetKey().isNotEmpty(); }, 60000);
+    p->loadPreset ("inst:" + id, false);
+    waitUntil ([&] { return ! p->isLoading() && p->getLoadedInstrumentId() == id && p->getLoadedInstrument() != nullptr; }, 60000);
+    return p;
+}
+
+constexpr int kE2ETotal = 48000 * 7;
+constexpr int kChordOn = 4800, kChordOff = 48000 * 4;   // held 3.9 s: a 3 s reverse (default Length) reaches its attack before the release
+
+void testEndToEnd (const juce::File& libraryRoot, bool quick)
+{
+    section ("Reverse R7: end to end on the real library (processor, offline and paced real time)");
+    paths::setLibraryRootOverride (libraryRoot);
+    juce::StringArray ids;
+    {
+        SwellKeysProcessor p;
+        waitUntil ([&] { return p.getLibrary().hasScanned() && p.getSelectedInstrumentId().isNotEmpty(); }, 60000);
+        ids.add (p.getSelectedInstrumentId());
+        if (! quick)
+        {
+            auto m = p.getLibrary().model();
+            for (auto& c : m->categories)
+                if (! c.instruments.empty()) ids.addIfNotAlreadyThere (m->instruments[(size_t) c.instruments.front()].id);
+        }
+    }
+    ids.removeEmptyStrings();
+    check (! ids.isEmpty(), "real library: instruments to play", juce::String (ids.size()));
+
+    const E2EConfig configs[] = {
+        { "Forward", reverse::Mode::forward, false, false },
+        { "Reverse", reverse::Mode::reverse, false, false },
+        { "Ping-Pong", reverse::Mode::pingPong, false, false },
+        { "Forward + Tempo Reverse 1/4 synced", reverse::Mode::forward, true, false },
+        { "Reverse + Reverse Reverb", reverse::Mode::reverse, false, true },
+        { "Ping-Pong + Tempo Reverse + Reverse Reverb", reverse::Mode::pingPong, true, true },
+        { "Reverse, Mix 50 % + both reverse effects", reverse::Mode::reverse, true, true, 50.0f },
+    };
+    const float limit = juce::Decibels::decibelsToGain (-1.0f);
+
+    for (int i = 0; i < ids.size(); ++i)
+    {
+        const auto& id = ids[i];
+        const bool pacedToo = i == 0;   // paced real time on the first-launch instrument (each paced render lasts 6 s)
+        double forwardRms = 0.0, forwardRise = 0.0;
+        float forwardPeak = 0.0f;
+        for (auto& c : configs)
+        {
+            TransportHead headOff;
+            auto p = freshOn (id, headOff, true);
+            if (p->getLoadedInstrument() == nullptr) { check (false, id + ": instrument did not load"); break; }
+            const int centre = p->getDisplayKey();
+            applyConfig (*p, c);
+            renderE2E (*p, headOff, {}, {}, 2048, false);   // parameters reach the audio thread, transport rolling
+            const auto offline = renderE2E (*p, headOff, ffChord (centre, kChordOn, kChordOff), {}, kE2ETotal, false);
+            const float pk = peakOf (offline);
+            const double level = rmsOf (offline, kChordOn, kChordOff + 48000);
+            if (c.mode == reverse::Mode::forward && ! c.tempoFx && ! c.reverseReverb) { forwardRms = level; forwardPeak = pk; }
+            const double relDb = juce::Decibels::gainToDecibels (level / juce::jmax (1e-9, forwardRms));
+            juce::String detail = "peak " + dbText (pk) + " dBFS, level " + juce::String (relDb, 1) + " dB vs Forward";
+            // Direction, measured: when the loudest 20 ms window after note-on comes. Forward: at the attack. Reversed:
+            // the attack arrives at the end of the reverse segment (up to the 3 s default Length), much later. Only
+            // judged on a decaying sound (a sustained organ has no audible direction to measure).
+            const double early = rmsOf (offline, kChordOn, kChordOn + 24000), late = rmsOf (offline, kChordOn + 115200, kChordOn + 139200);
+            const double riseDb = juce::Decibels::gainToDecibels (late / juce::jmax (1e-9, early));
+            int loudestAt = 0;
+            double loudest = -1.0;
+            for (int w = kChordOn; w + 960 <= kChordOff; w += 480)
+                if (const double e = rmsOf (offline, (size_t) w, (size_t) (w + 960)); e > loudest) { loudest = e; loudestAt = w - kChordOn; }
+            const double loudestMs = loudestAt / 48.0;
+            bool directionOk = true;
+            if (! c.tempoFx && ! c.reverseReverb)
+            {
+                if (c.mode == reverse::Mode::forward) forwardRise = riseDb;
+                const bool decaying = forwardRise < -3.0;
+                if (decaying) directionOk = c.mode == reverse::Mode::forward ? loudestMs < 250.0 : loudestMs > 500.0;
+                detail << ", loudest 20 ms at " << juce::String (loudestMs, 0) << " ms after note-on"
+                       << (decaying ? juce::String() : juce::String (" (sustained sound: direction not judged)"));
+            }
+            bool sameRealtime = true;
+            if (pacedToo)
+            {
+                TransportHead headRt;
+                auto q = freshOn (id, headRt, false);
+                applyConfig (*q, c);
+                renderE2E (*q, headRt, {}, {}, 2048, false);
+                const int underrunsBefore = q->getStreamer().underruns();
+                const auto rt = renderE2E (*q, headRt, ffChord (centre, kChordOn, kChordOff), {}, kE2ETotal, true);
+                const float d = maxDiff (offline, rt);
+                sameRealtime = allFinite (rt) && d < 1.0e-5f && q->getStreamer().underruns() == underrunsBefore;
+                detail << ", paced real time: max diff " << juce::String (d, 7) << ", underruns " << (q->getStreamer().underruns() - underrunsBefore);
+            }
+            // Level over the held chord + 1 s against Forward is reported; only a gross change (8 dB) fails: Ping-Pong
+            // plays the window twice and the reverse effects add their wet signal, so more energy is expected.
+            // The dry chord's own peak may already pass -1 dBFS (instrument level: see the light-effects test); a
+            // reverse configuration must then not add more than 1 dB of peak.
+            const bool peakOk = pk < limit || (forwardPeak >= limit && pk <= forwardPeak * juce::Decibels::decibelsToGain (1.0f));
+            if (forwardPeak >= limit) detail << " (the Forward chord already reaches " << dbText (forwardPeak) << " dBFS: instrument level)";
+            check (allFinite (offline) && level > 1.0e-4 && peakOk && relDb < 8.0 && sameRealtime && directionOk,
+                   id + ", ff chord, " + c.name, detail);
+        }
+    }
+
+    // Toggles in the middle of held notes (first-launch instrument): Tempo Reverse on/off, Reverse Reverb on/off,
+    // Sample Reverse Mix moved. Around each toggle (5 ms before to 30 ms after) the largest second difference stays
+    // within 2x that of the 50 ms just before (same held chord), offline and paced.
+    for (const bool paced : { false, true })
+    {
+        TransportHead head;
+        auto p = freshOn (ids[0], head, ! paced);
+        const int centre = p->getDisplayKey();
+        applyConfig (*p, { "toggles", reverse::Mode::reverse, false, false, 50.0f });
+        setParam (*p, params::id::rvsLoop, 1.0f);   // the reverse heads keep playing through the toggles
+        renderE2E (*p, head, {}, {}, 2048, false);
+        auto ev = ffChord (centre, 0, 48000 * 5);
+        const int toggles[] = { 36000, 60000, 84000, 108000, 132000, 156000 };
+        SwellKeysProcessor* raw = p.get();
+        std::vector<Action> actions {
+            { toggles[0], [raw] { setParam (*raw, params::id::rfxOn, 1.0f); } },
+            { toggles[1], [raw] { setParam (*raw, params::id::rrvOn, 1.0f); } },
+            { toggles[2], [raw] { setParam (*raw, params::id::rvsMix, 100.0f); } },
+            { toggles[3], [raw] { setParam (*raw, params::id::rfxOn, 0.0f); } },
+            { toggles[4], [raw] { setParam (*raw, params::id::rrvOn, 0.0f); } },
+            { toggles[5], [raw] { setParam (*raw, params::id::rvsMix, 0.0f); } },
+        };
+        const char* names[] = { "Tempo Reverse on", "Reverse Reverb on", "Sample Reverse Mix 50 -> 100 %", "Tempo Reverse off", "Reverse Reverb off", "Sample Reverse Mix 100 -> 0 %" };
+        const auto out = renderE2E (*p, head, ev, actions, 48000 * 6, paced);
+        juce::String detail;
+        float worst = 0.0f;
+        for (int k = 0; k < 6; ++k)
+        {
+            const int at = (toggles[k] / 512) * 512;   // applied at the start of its block
+            const float around = maxCurvature (out, at - 240, at + 1440), before = maxCurvature (out, at - 2400 - 240, at - 240);
+            const float ratio = around / juce::jmax (1.0e-9f, before);
+            worst = juce::jmax (worst, ratio);
+            detail << names[k] << " " << juce::String (ratio, 2) << "x; ";
+        }
+        check (allFinite (out) && worst <= 2.0f, juce::String ("toggles during a held chord (") + ids[0] + (paced ? ", paced real time" : ", offline") + "): no click",
+               detail + "worst " + juce::String (worst, 2) + "x");
+    }
+
+    // A streamed instrument ('always'), with a small reverse-resident budget so samples still stream (the real
+    // library's samples are all shorter than the 8 s reverse-resident length: with the normal budget they would end up
+    // entirely in RAM). Reverse heads read only the resident part; with Mix 50 % the forward head streams. Each render
+    // uses a fresh processor (round-robin counters and effect histories start equal), the service is shared.
+    {
+        TransportHead head0;
+        auto keeper = freshOn (ids[0], head0, true);
+        auto& library = keeper->getLibrary();
+        const auto saved = library.loadOptions();
+        auto streamed = saved;
+        streamed.streaming = StreamingMode::always;
+        streamed.preloadFrames = 8192;
+        streamed.reverseResidentBudgetBytes = 1;   // the memory guard's floor: 1.5 s resident after the start
+        library.setLoadOptions (streamed);         // clears the cache
+        keeper->selectInstrument ({});
+        pumpMessages (100);
+
+        const E2EConfig sc[] = { { "Reverse", reverse::Mode::reverse, true, true }, { "Ping-Pong", reverse::Mode::pingPong, true, true },
+                                 { "Reverse, Mix 50 %", reverse::Mode::reverse, true, true, 50.0f } };
+        bool firstDelivery = true;
+        for (auto& c : sc)
+        {
+            Stereo renders[2];
+            int underruns[2] {};
+            juce::String held;
+            for (int pass = 0; pass < 2; ++pass)
+            {
+                const bool paced = pass == 1;
+                TransportHead head;
+                auto p = std::make_unique<SwellKeysProcessor>();
+                p->setPlayConfigDetails (0, 2, 48000, 512);
+                p->prepareToPlay (48000, 512);
+                p->setNonRealtime (! paced);
+                p->setPlayHead (&head);
+                p->loadPreset ("inst:" + ids[0], false);
+                applyConfig (*p, c);   // Reverse before the instrument arrives: the request already asks for the reverse-resident version
+                const bool delivered = waitUntil ([&] { auto in = p->getLoadedInstrument(); return ! p->isLoading() && ! p->isReverseResidencyPending()
+                                                            && p->getLoadedInstrumentId() == ids[0] && in != nullptr && in->reverseResidentSeconds > 0.0; }, 60000);
+                auto inst = p->getLoadedInstrument();
+                if (firstDelivery)
+                {
+                    firstDelivery = false;
+                    check (delivered && inst != nullptr && inst->streamedSampleCount() > 0 && std::abs (inst->reverseResidentSeconds - kMinReverseResidentSeconds) < 1e-6,
+                           "streamed instrument in Reverse: reverse-resident version (memory guard floor) delivered, samples still stream",
+                           inst != nullptr ? juce::String (inst->streamedSampleCount()) + " streamed samples, " + juce::String (inst->reverseResidentSeconds, 2) + " s resident" : juce::String ("none"));
+                }
+                renderE2E (*p, head, {}, {}, 2048, false);
+                const int u0 = p->getStreamer().underruns();
+                int maxHeld = 0;
+                std::vector<Action> probe;
+                for (int t = kChordOn + 4800; t < kChordOff; t += 4800)
+                    probe.push_back ({ t, [&p, &maxHeld] { maxHeld = juce::jmax (maxHeld, p->getStreamingChannelsHeld()); } });
+                renders[pass] = renderE2E (*p, head, ffChord (p->getDisplayKey(), kChordOn, kChordOff), probe, kE2ETotal, paced);
+                underruns[pass] = p->getStreamer().underruns() - u0;
+                held << (pass == 0 ? "" : " / ") << maxHeld;
+            }
+            const float d = maxDiff (renders[0], renders[1]);
+            const bool mix50 = c.sampleMix < 100.0f;
+            check (allFinite (renders[0]) && allFinite (renders[1]) && underruns[0] == 0 && underruns[1] == 0 && peakOf (renders[0]) > 1.0e-3f && d < 1.0e-5f,
+                   "streamed instrument, ff chord, " + juce::String (c.name) + " + both reverse effects: offline = paced real time, no underrun",
+                   "peak " + dbText (peakOf (renders[0])) + " dBFS, max diff " + juce::String (d, 7) + ", underruns " + juce::String (underruns[0]) + " / " + juce::String (underruns[1])
+                       + ", disk channels held during the chord (offline / real time) " + held + (mix50 ? " (forward head streams)" : " (Mix 100 %: none expected)"));
+        }
+        library.setLoadOptions (saved);
+        keeper->selectInstrument ({});
+        pumpMessages (100);
+    }
+    paths::setLibraryRootOverride ({});
+}
 }
 
 void runReverseTests (const juce::File& libraryRoot, bool quick)
 {
-    juce::ignoreUnused (libraryRoot, quick);
     testChainBypass();
     testIndexKey();
 
@@ -568,6 +914,8 @@ void runReverseTests (const juce::File& libraryRoot, bool quick)
         p.loadPreset ("inst:" + id, false);   // back to the defaults
         testReverseResidency (id);
     }
+    if (libraryRoot.isDirectory())
+        testEndToEnd (libraryRoot, quick);   // support folder still redirected (temporary)
     paths::setSupportFolderOverride (savedSupport);
     paths::setLibraryRootOverride ({});
     base.deleteRecursively();
