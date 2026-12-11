@@ -63,7 +63,7 @@ juce_add_plugin(SwellKeys
     PLUGIN_MANUFACTURER_CODE Swel
     PLUGIN_CODE Skys
     FORMATS ${SWELL_FORMATS}
-    PRODUCT_NAME "SWELL KEYS"
+    PRODUCT_NAME "Swell Keys"
     DESCRIPTION "Premium Keyboard Collection"
     IS_SYNTH TRUE
     NEEDS_MIDI_INPUT TRUE

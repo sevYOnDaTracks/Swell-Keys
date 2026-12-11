@@ -1,4 +1,4 @@
-# SWELL KEYS — rapport de tests (phases 1–2, 11 décembre 2026)
+# Swell Keys — rapport de tests (phases 1–2, 11 décembre 2026)
 
 Tous les chiffres ci-dessous sont des mesures sur cette machine (MacBook Pro M4 Pro, macOS 27.2), version 0.1.0.
 Les journaux complets sont dans `Tests/out/` (non versionné).

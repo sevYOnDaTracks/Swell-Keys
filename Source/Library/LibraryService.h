@@ -7,7 +7,7 @@
 
 namespace swellkeys
 {
-// One per process (juce::SharedResourcePointer), shared by every SWELL KEYS instance:
+// One per process (juce::SharedResourcePointer), shared by every Swell Keys instance:
 //  - scans the library on a background thread and keeps the model,
 //  - loads instruments for each plugin instance (latest request wins), never on the audio thread,
 //  - shares loaded instruments between instances and keeps a small LRU cache within a memory budget,

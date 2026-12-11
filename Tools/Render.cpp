@@ -1,4 +1,4 @@
-// SWELL KEYS - renders a short phrase on instruments of the library, to listen to the engine outside a DAW.
+// Swell Keys - renders a short phrase on instruments of the library, to listen to the engine outside a DAW.
 // Usage: SwellKeysRender <library folder> <output folder> [instrument id filter] [sample rate]
 #include "PluginProcessor.h"
 #include "Utilities/AppPaths.h"

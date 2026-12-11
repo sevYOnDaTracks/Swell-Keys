@@ -1,4 +1,4 @@
-// SWELL KEYS - offline engine tests.
+// Swell Keys - offline engine tests.
 // Usage: SwellKeysTests [library folder] [--quick]
 // Without a folder, the library tests use $SWELL_KEYS_LIBRARY, else they are skipped (synthetic tests still run).
 #include <juce_audio_processors/juce_audio_processors.h>

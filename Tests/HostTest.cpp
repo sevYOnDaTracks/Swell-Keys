@@ -1,5 +1,5 @@
-// SWELL KEYS - host test: loads the built VST3 and AU like a DAW does.
-// Usage: SwellKeysHostTest <path to SWELL KEYS.vst3> [<path to SWELL KEYS.component>]
+// Swell Keys - host test: loads the built VST3 and AU like a DAW does.
+// Usage: SwellKeysHostTest <path to Swell Keys.vst3> [<path to Swell Keys.component>]
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
 
@@ -33,7 +33,7 @@ static void testFormat (juce::AudioPluginFormat& format, const juce::String& pat
     if (found.isEmpty()) return;
     const auto& d = *found[0];
     check (d.isInstrument, "registered as an instrument (not an effect)", d.category);
-    check (d.name == "SWELL KEYS" && d.manufacturerName == "Swell Audio", "name / manufacturer", d.name + " / " + d.manufacturerName);
+    check (d.name == "Swell Keys" && d.manufacturerName == "Swell Audio", "name / manufacturer", d.name + " / " + d.manufacturerName);
 
     juce::String err;
     auto inst = format.createInstanceFromDescription (d, 48000, 256, err);

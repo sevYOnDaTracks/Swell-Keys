@@ -1,4 +1,4 @@
-# SWELL KEYS — Premium Keyboard Collection (Swell Audio)
+# Swell Keys — Premium Keyboard Collection (Swell Audio)
 
 Instrument virtuel multisample (JUCE 8, C++17) : VST3, Audio Unit et application Standalone, macOS Apple Silicon
 (Windows VST3 et Universal Binary prévus par le CMake).
@@ -18,7 +18,7 @@ Tools/uninstall.sh [--all]                                         # --all : ré
 Autres outils (dans `build/…_artefacts/Release/`) :
 
 - `SwellKeysTests <bibliothèque> [--quick] [--report fichier.md]` — tests du moteur (synthétiques + vraie bibliothèque).
-- `SwellKeysHostTest <SWELL KEYS.vst3> [<SWELL KEYS.component>]` — charge le VST3 et l'AU installés comme un DAW.
+- `SwellKeysHostTest <Swell Keys.vst3> [<Swell Keys.component>]` — charge le VST3 et l'AU installés comme un DAW.
 - `SwellKeysRender <bibliothèque> <dossier> [filtre] [fréquence]` — joue une phrase sur chaque instrument (WAV 24 bits) + capture de l'interface.
 - Sanitizers : `cmake -B build-asan -DSWELL_SANITIZE=address` (ou `undefined`).
 
@@ -48,7 +48,7 @@ Source/
   Engine/VoiceManager  Envelope (ADSR lin/exp), Voice (Hermite 4 points), VoiceManager (polyphonie, vol de voix, pédale)
   Library/             LibraryScanner, WavMetadata, LibraryIndex (cache JSON), DisplayNames, LibraryService (thread partagé)
   Parameters/          paramètres automatisables à identifiants stables
-  UI/                  thème SWELL KEYS (LookAndFeel), navigateur, clavier, vu-mètre
+  UI/                  thème Swell Keys (LookAndFeel), navigateur, clavier, vu-mètre
   Licence/             module de licence commun Swell (Ed25519)
 ```
 

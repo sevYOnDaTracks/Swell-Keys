@@ -5,7 +5,7 @@
 #include "UI/Components/BrowserPanel.h"
 #include "UI/Components/LevelMeter.h"
 
-// Vector icon button (chevrons, gear, folder) drawn in the SWELL KEYS style.
+// Vector icon button (chevrons, gear, folder) drawn in the Swell Keys style.
 class IconButton : public juce::Button
 {
 public:

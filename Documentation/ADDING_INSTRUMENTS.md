@@ -1,4 +1,4 @@
-# Ajouter des instruments à SWELL KEYS
+# Ajouter des instruments à Swell Keys
 
 1. Créer un dossier dans la bibliothèque : `<racine>/<Catégorie>/<Nom de l'instrument>/`.
    Une nouvelle catégorie = un nouveau dossier de premier niveau. Des sous-dossiers intermédiaires sont acceptés.

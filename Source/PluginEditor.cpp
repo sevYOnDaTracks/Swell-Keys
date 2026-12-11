@@ -248,7 +248,7 @@ void SwellKeysEditor::paintContent (juce::Graphics& g)
         g.drawVerticalLine (juce::roundToInt (24.0f + w + 18.0f), 20.0f, 56.0f);
         const float tx = 24.0f + w + 36.0f;
         g.setColour (colours::text);
-        drawSpacedText (g, "SWELL KEYS", { tx, 16.0f, 260.0f, 26.0f }, displayFont (22.0f), 0.32f, juce::Justification::centredLeft);
+        drawSpacedText (g, "Swell Keys", { tx, 16.0f, 260.0f, 26.0f }, displayFont (22.0f), 0.32f, juce::Justification::centredLeft);
         g.setColour (colours::champagne);
         drawSpacedText (g, "PREMIUM KEYBOARD COLLECTION", { tx, 42.0f, 260.0f, 16.0f }, uiFont (10.5f, true), 0.3f, juce::Justification::centredLeft);
     }
@@ -447,7 +447,7 @@ void SwellKeysEditor::showGearMenu()
     menu.addItem (3, "Show Library in Finder", lib.root().isDirectory());
     menu.addItem (4, "Write Mapping Report");
     menu.addSeparator();
-    menu.addItem (98, "SWELL KEYS " SWELL_KEYS_VERSION " - swell-audio.fr", false, false);
+    menu.addItem (98, "Swell Keys " SWELL_KEYS_VERSION " - swell-audio.fr", false, false);
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&gearButton), [this] (int r)
     {
         auto& l = proc.getLibrary();
@@ -465,7 +465,7 @@ void SwellKeysEditor::showGearMenu()
 
 void SwellKeysEditor::locateLibrary()
 {
-    chooser = std::make_unique<juce::FileChooser> ("Choose the SWELL KEYS library folder", proc.getLibrary().root(), "", true);
+    chooser = std::make_unique<juce::FileChooser> ("Choose the Swell Keys library folder", proc.getLibrary().root(), "", true);
     chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories, [this] (const juce::FileChooser& fc)
     {
         const auto dir = fc.getResult();

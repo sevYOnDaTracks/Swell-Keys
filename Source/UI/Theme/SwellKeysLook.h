@@ -3,7 +3,7 @@
 
 namespace swellkeys::ui
 {
-// SWELL KEYS palette (graphite / champagne). Everything is drawn as vectors: sharp on Retina at any scale.
+// Swell Keys palette (graphite / champagne). Everything is drawn as vectors: sharp on Retina at any scale.
 namespace colours
 {
 inline const juce::Colour background { 0xff0b0d10 };

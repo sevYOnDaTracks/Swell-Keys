@@ -1,4 +1,4 @@
-# SWELL KEYS - Mapping report
+# Swell Keys - Mapping report
 
 Library: `/Volumes/SSD 2/Swell Keys Motion/Banque & preset`  
 Scanned: 11 Dec 2026 3:45:57am  

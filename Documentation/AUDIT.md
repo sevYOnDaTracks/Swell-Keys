@@ -1,4 +1,4 @@
-# SWELL KEYS — Phase 1 : audit (11 décembre 2026)
+# Swell Keys — Phase 1 : audit (11 décembre 2026)
 
 ## 1. Machine de développement
 

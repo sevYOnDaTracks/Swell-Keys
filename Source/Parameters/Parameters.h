@@ -1,7 +1,7 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 
-// Every automatable parameter of SWELL KEYS. IDs are stable forever (host automation and saved projects
+// Every automatable parameter of Swell Keys. IDs are stable forever (host automation and saved projects
 // refer to them); a new parameter gets a new ID with the version hint of the release that adds it.
 namespace swellkeys::params
 {

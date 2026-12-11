@@ -102,7 +102,7 @@ bool LibraryIndex::save (const juce::File& file) const
 {
     auto* root = new juce::DynamicObject();
     root->setProperty ("formatVersion", formatVersion);
-    root->setProperty ("generator", "SWELL KEYS " SWELL_KEYS_VERSION);
+    root->setProperty ("generator", "Swell Keys " SWELL_KEYS_VERSION);
     root->setProperty ("root", libraryRoot.getFullPathName());
     auto* mr = new juce::DynamicObject();
     for (auto& [k, v] : manualRoots) mr->setProperty (k, v);
@@ -176,7 +176,7 @@ int LibraryIndex::manualRootFor (const juce::String& path) const
 juce::String LibraryIndex::mappingReport (const LibraryModel& m)
 {
     juce::String r;
-    r << "# SWELL KEYS - Mapping report\n\n"
+    r << "# Swell Keys - Mapping report\n\n"
       << "Library: `" << m.root.getFullPathName() << "`  \n"
       << "Scanned: " << m.scannedAt.toString (true, true) << "  \n"
       << "Instruments: " << (int) m.instruments.size() << " in " << (int) m.categories.size() << " categories, "

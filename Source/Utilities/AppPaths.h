@@ -1,7 +1,7 @@
 #pragma once
 #include <juce_core/juce_core.h>
 
-// Where SWELL KEYS keeps its own files. Nothing is ever written inside the sample library.
+// Where Swell Keys keeps its own files. Nothing is ever written inside the sample library.
 namespace swellkeys::paths
 {
 // ~/Library/Application Support/Swell Audio/Swell Keys  (created on demand)
