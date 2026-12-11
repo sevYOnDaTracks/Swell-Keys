@@ -2,7 +2,9 @@
 #include <juce_core/juce_core.h>
 #include <juce_audio_basics/juce_audio_basics.h>   // juce::Decibels
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 namespace swellkeys::fx
@@ -16,22 +18,33 @@ namespace swellkeys::fx
 //    setLatencySamples, so the host compensates it). The gain starts to fall that long before an over, along a
 //    straight ramp, so the waveform is never clipped or bent abruptly.
 //  - Detection: the samples and three points between each pair of samples (4x oversampled, 16-tap windowed-sinc
-//    interpolation), so inter-sample peaks are limited too (true-peak aware; content close to Nyquist is slightly
-//    under-read, hence the ceiling 1 dB below full scale). Both channels share one gain (the stereo image does not
-//    move).
+//    interpolation), so most inter-sample peaks are limited too. It is a sample-peak ceiling with true-peak-aware
+//    detection, not a guaranteed true-peak ceiling: a 16-tap interpolator under-reads content close to Nyquist, so
+//    the output true peak can exceed -1 dBTP (measured: -0.92 dBTP at most on the real library, up to about 0 dBTP on
+//    full-band noise or sines near Nyquist). Both channels share one gain (the stereo image does not move).
 //  - Hold 20 ms after the last over (the gain stays still through the cycles of a bass note down to 25 Hz), then a
 //    program-dependent release: fast (50 ms) after a short transient, slow (400 ms) once a reduction has lasted (an
-//    envelope that only charges, with a 1 s time constant, while the reduction goes on): sustained loud passages
-//    neither pump nor distort.
-//  - Guarantee: no finite output sample above the ceiling (-1 dBFS): the gain is never above what the detected peak
-//    requires, and a last guard catches the float rounding of the product (an ulp or two).
+//    envelope that charges towards the held reduction with a 1 s time constant while it goes on, at any depth and
+//    the same way at every sample rate, then decays with the 400 ms one; a 5 ms over leaves it at about 2.6 % of its
+//    reduction, a 1 s over at about 64 %): sustained loud passages do not pump.
+//  - Guarantee: no finite output sample above the ceiling (-1 dBFS), however small the over: the gain is never above
+//    what the detected peak requires (any over requires at least one float epsilon of reduction), and a last guard
+//    catches the float rounding of the product (an ulp or two).
 //  - Below the ceiling it never multiplies: the output is the input delayed, bit for bit.
 // prepare() allocates; process() does not allocate, lock or log. A non-finite sample is passed through (the
 // processor clears such blocks and resets the limiter).
+// Lowers an atomic to 'value' if it is smaller (lock-free compare-exchange: no update is lost when another thread
+// exchanges or lowers it at the same time). Audio thread safe.
+inline void lowerAtomicTo (std::atomic<float>& a, float value) noexcept
+{
+    float current = a.load (std::memory_order_relaxed);
+    while (value < current && ! a.compare_exchange_weak (current, value)) {}
+}
+
 class OutputLimiter
 {
 public:
-    static constexpr float kCeilingDb = -1.0f;                 // true-peak ceiling (detection 4x oversampled)
+    static constexpr float kCeilingDb = -1.0f;                 // sample-peak ceiling (detection 4x oversampled; true peak not guaranteed)
     static constexpr double kMaxLatencyMs = 1.5;               // look-ahead, interpolation included
     static constexpr int kInterpHalf = 8;                      // taps on each side of an inter-sample point
     static constexpr int kOversampling = 4;
@@ -191,7 +204,9 @@ private:
 
         const juce::int64 m = pos - kInterpHalf;
         float req = 0.0f;
-        if (peak > ceiling) req = 1.0f - ceiling / peak;   // NaN never compares greater: not limited
+        // NaN never compares greater: not limited. An over of an ulp can round 1 - ceiling / peak to 0: at least one
+        // epsilon, so the gain stage (and its rounding guard) always runs on an over.
+        if (peak > ceiling) req = juce::jmax (1.0f - ceiling / peak, std::numeric_limits<float>::epsilon());
 
         // Hold: running maximum of the requirements of the last 'holdLength' positions (the window + 20 ms; monotonic
         // queue, no allocation).
@@ -207,12 +222,18 @@ private:
         const float held = holdCount > 0 ? holdValue[(size_t) holdHead] : 0.0f;
 
         // Release: fast follower, plus a slow one that only charges while a reduction lasts. The reduction kept is
-        // the larger of the two (never below the held requirement). Back to exactly 0 once negligible (bit-exact).
+        // the larger of the two (never below the held requirement). Back to exactly 0 once negligible (bit-exact),
+        // but only while decaying: zeroing a charging envelope (its first steps are held x chargeCoef, about 2e-5 x
+        // held at 48 kHz) would stop it from ever charging below a sample-rate-dependent depth, and zeroing a held
+        // requirement below the threshold would let a tiny over through.
         fast = juce::jmax (held, fast * fastCoef);
-        if (fast < kNegligible) fast = 0.0f;
+        if (held <= 0.0f && fast < kNegligible) fast = 0.0f;
         if (held > slow) slow += (held - slow) * chargeCoef;
-        else slow *= slowCoef;
-        if (slow < kNegligible) slow = 0.0f;
+        else
+        {
+            slow *= slowCoef;
+            if (slow < kNegligible) slow = 0.0f;
+        }
         const float reduction = juce::jmax (fast, slow);
 
         // Average over the window (straight gain ramps). The count of non-zero entries makes the idle state exact.

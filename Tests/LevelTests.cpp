@@ -14,6 +14,7 @@
 #include "Library/Metadata/DisplayNames.h"
 #include "TestCommon.h"
 #include <complex>
+#include <thread>
 
 float standaloneLimiterPeak (float inputDb);   // Tests/StandaloneHeaders.cpp
 
@@ -455,6 +456,132 @@ void testOutputLimiter()
                    + " ms after 1.5 s (still " + juce::String (r2, 2) + " dB down at 300 ms)");
     }
 
+    // Slow release at any depth and any rate (regression: the slow envelope was zeroed while charging whenever
+    // held x chargeCoef < 1e-5, so it only built up above about 5.7 dB of reduction at 44.1 / 48 kHz and 28 dB at
+    // 96 kHz; a 1 s over of 4 dB then released like a 5 ms one). Over 4 dB above the ceiling (and 12 dB at 96 kHz),
+    // 5 ms or 1 s long: reduction 100 ms and 400 ms after the end of the over, in input time.
+    {
+        auto releaseAt = [&] (double rate, double overSeconds, float overDb, float& at100, float& at400)
+        {
+            const int sr = (int) rate, start = sr / 10, over = (int) std::lround (overSeconds * rate);
+            std::vector<float> m ((size_t) (start + over + sr), 0.0f);
+            const float hot = ceiling * juce::Decibels::decibelsToGain (overDb);
+            for (int i = 0; i < (int) m.size(); ++i)
+                m[(size_t) i] = (i >= start && i < start + over ? hot : 0.1f) * (float) std::sin (2 * juce::MathConstants<double>::pi * 200 * i / rate);
+            OutputLimiter lim; lim.prepare (rate);
+            const int lat = lim.getLatencySamples();
+            at100 = at400 = -1.0f;
+            for (int i = 0; i < (int) m.size(); ++i)
+            {
+                lim.process (&m[(size_t) i], nullptr, 1);
+                const int t = i - lat - (start + over);
+                if (t == (int) std::lround (0.1 * rate)) at100 = -db (lim.getGain());
+                if (t == (int) std::lround (0.4 * rate)) at400 = -db (lim.getGain());
+            }
+        };
+        juce::String detail;
+        bool ok = true;
+        float lo400 = 1.0e9f, hi400 = -1.0e9f;
+        for (double rate : { 44100.0, 48000.0, 96000.0 })
+        {
+            float s100, s400, l100, l400;
+            releaseAt (rate, 0.005, 4.0f, s100, s400);
+            releaseAt (rate, 1.0, 4.0f, l100, l400);
+            ok &= s400 < 0.1f && l400 > 0.6f && l100 > s100 + 0.6f;
+            lo400 = std::min (lo400, l400); hi400 = std::max (hi400, l400);
+            detail << juce::String (rate / 1000.0, 1) << " kHz: 5 ms over " << juce::String (s100, 2) << " / " << juce::String (s400, 3) << " dB, 1 s over "
+                   << juce::String (l100, 2) << " / " << juce::String (l400, 2) << " dB;  ";
+        }
+        float h100, h400;
+        releaseAt (96000.0, 1.0, 12.0f, h100, h400);
+        ok &= hi400 - lo400 < 0.15f && h400 > 1.5f;
+        detail << "96 kHz, 1 s 12 dB over " << juce::String (h100, 2) << " / " << juce::String (h400, 2) << " dB (at 100 / 400 ms)";
+        check (ok, "slow release charges at any depth, the same at 44.1, 48 and 96 kHz: a 1 s over of 4 dB still > 0.6 dB down 400 ms later, a 5 ms one < 0.1 dB",
+               detail.trim());
+    }
+
+    // An over far below the old 'negligible' threshold (1e-5 relative, 0.0001 dB) and an over of one ulp are limited
+    // too (regression: samples at ceiling x (1 + 5e-6) passed through untouched).
+    {
+        juce::String detail;
+        bool ok = true;
+        for (float a : { ceiling * (1.0f + 5.0e-6f), std::nextafter (ceiling, 2.0f), std::nextafter (std::nextafter (ceiling, 2.0f), 2.0f) })
+        {
+            std::vector<float> l ((size_t) kSr, 0.0f), r ((size_t) kSr, 0.0f);
+            for (int k = 0; k < 20; ++k) { l[(size_t) (1000 + k * 2000)] = a; r[(size_t) (1500 + k * 2000)] = -a; }
+            OutputLimiter lim; lim.prepare (kSr);
+            lim.process (l.data(), r.data(), kSr);
+            int above = 0;
+            for (int i = 0; i < kSr; ++i) above += (std::abs (l[(size_t) i]) > ceiling) + (std::abs (r[(size_t) i]) > ceiling);
+            ok &= above == 0;
+            detail << "input " << juce::String (db (a), 6) << " dBFS: " << above << " of 40 above the ceiling;  ";
+        }
+        check (ok, "tiny overs (5e-6 relative, one or two ulps) never pass: no output sample above the ceiling", detail.trim());
+    }
+
+    // The ceiling is a sample-peak one: a 16-tap interpolator under-reads content close to Nyquist, so the true peak
+    // of the output is not guaranteed below -1 dBTP. Sines near Nyquist and full-band white noise, 12 dB over, at
+    // three rates: reported; the sample peak is held.
+    {
+        juce::String detail;
+        float worstTp = 0, worstSp = 0;
+        for (double rate : { 44100.0, 48000.0, 96000.0 })
+            for (double frac : { 0.40, 0.45, 0.48, -1.0 })
+            {
+                const int len = (int) rate;
+                std::vector<float> m ((size_t) len);
+                for (int i = 0; i < len; ++i)
+                    m[(size_t) i] = juce::Decibels::decibelsToGain (11.0f) * (frac > 0 ? (float) std::sin (2 * juce::MathConstants<double>::pi * frac * i + 0.3) : rnd.nextFloat() * 2 - 1);
+                OutputLimiter lim; lim.prepare (rate);
+                lim.process (m.data(), nullptr, len);
+                float sp = 0; for (int i = len / 4; i < len; ++i) sp = std::max (sp, std::abs (m[(size_t) i]));
+                const float t = tp.peak (m, (size_t) len / 4, (size_t) len - 200);
+                worstTp = std::max (worstTp, t); worstSp = std::max (worstSp, sp);
+                detail << juce::String (rate / 1000.0, 1) << " kHz " << (frac > 0 ? juce::String (frac, 2) + " fs" : juce::String ("noise")) << " " << juce::String (db (t), 2) << " dBTP  ";
+            }
+        std::cout << "    true peak of near-Nyquist sines and full-band noise 12 dB over the ceiling: " << detail << "\n";
+        check (worstSp <= ceiling && db (worstTp) <= 1.0f, "near-Nyquist sines and full-band noise 12 dB over: sample peak <= -1 dBFS; true peak not guaranteed (reported, < +1 dBTP)",
+               "sample " + juce::String (db (worstSp), 3) + " dBFS, true peak up to " + juce::String (db (worstTp), 2) + " dBTP");
+    }
+
+    // The processor's deepest-reduction statistic (fx::lowerAtomicTo, regression: it was a separate load and store,
+    // so a lower value written between them by one thread, or an exchange by the taking thread, could be overwritten
+    // or skipped). Three threads lower one atomic with distinct descending values while a fourth exchanges it: the
+    // lowest value written must come out, in a take or at the end, in every round.
+    {
+        constexpr int writes = 100000, rounds = 8;
+        int exact = 0;
+        size_t takes = 0;
+        for (int round = 0; round < rounds; ++round)
+        {
+            std::atomic<float> shared { 1.0f };
+            std::atomic<bool> done { false };
+            std::atomic<int> ready { 0 };
+            std::vector<float> taken;
+            taken.reserve (1 << 21);
+            std::thread taker ([&] { ++ready; while (ready.load() < 4) {} while (! done.load()) { taken.push_back (shared.exchange (1.0f)); std::this_thread::yield(); } });
+            std::vector<std::thread> writers;
+            for (int w = 0; w < 3; ++w)
+                writers.emplace_back ([&, w]
+                {
+                    ++ready; while (ready.load() < 4) {}
+                    for (int i = writes - 1; i >= 0; --i) fx::lowerAtomicTo (shared, 0.25f + (float) (3 * i + w) * (0.5f / (3.0f * writes)));
+                });
+            for (auto& t : writers) t.join();
+            done = true;
+            taker.join();
+            taken.push_back (shared.exchange (1.0f));
+            takes += taken.size();
+            float lowest = 1.0f;
+            for (auto v : taken) lowest = std::min (lowest, v);
+            exact += same (lowest, 0.25f);
+        }
+        std::atomic<float> single { 1.0f };
+        for (float v : { 0.9f, 0.7f, 0.8f, 0.6f, 0.95f }) fx::lowerAtomicTo (single, v);
+        check (exact == rounds && same (single.load(), 0.6f), "deepest-reduction statistic: lock-free atomic minimum, no lowest value lost against concurrent writes and takes",
+               juce::String (exact) + " of " + juce::String (rounds) + " rounds exact; " + juce::String ((int) takes) + " takes during " + juce::String (rounds * 3 * writes) + " writes");
+    }
+
     // Distortion: THD+N of sines held 3 dB over the ceiling (steady state, slow release charged) and of the same
     // sines below it (the meter's own floor).
     {
@@ -693,9 +820,22 @@ void testEstimatorStreamed()
 // Largest difference of matched loudness between two instruments of the library (headroom cap included).
 constexpr float kMaxLoudnessSpreadDb = 8.0f;
 
-enum Gesture { gChord, gCluster, gArpeggio, gChord100, gGlissando, gSingle, kGestures };
+// (a)..(e) release their keys (and the pedal) at 1.5 s (2.5 s); (f)..(h) are (a), (c), (d) held through the whole
+// 3 s window: chords held long keep building up on some instruments (sustained partials, delay and reverb), so the
+// limiter works harder and longer than on the short gestures.
+enum Gesture { gChord, gCluster, gArpeggio, gChord100, gGlissando, gChordHeld, gArpeggioHeld, gChord100Held, gSingle, kGestures };
 const char* const gestureNames[kGestures] = { "(a) 10-note chord vel 127", "(b) 10-key cluster vel 127", "(c) pedalled 16-note arpeggio vel 127",
-                                              "(d) 10-note chord vel 100", "(e) 20-note glissando vel 127", "single C4 vel 127" };
+                                              "(d) 10-note chord vel 100", "(e) 20-note glissando vel 127", "(f) 10-note chord vel 127 held 3 s",
+                                              "(g) pedalled arpeggio vel 127, pedal held 3 s", "(h) 10-note chord vel 100 held 3 s", "single C4 vel 127" };
+
+// The same gesture with its keys and pedal held to the end of the measuring window (no note-off, no pedal up).
+Events heldThroughWindow (const Events& ev)
+{
+    Events out;
+    for (auto& e : ev)
+        if (! e.second.isNoteOff() && ! e.second.isAllNotesOff() && ! (e.second.isSustainPedalOff())) out.push_back (e);
+    return out;
+}
 
 Events withVelocity (Events ev, int velocity)
 {
@@ -712,6 +852,9 @@ Events gestureEvents (int g)
         case gArpeggio:  return pedalArpeggio();
         case gChord100:  return withVelocity (twoHandChord(), 100);
         case gGlissando: return glissando();
+        case gChordHeld:     return heldThroughWindow (twoHandChord());
+        case gArpeggioHeld:  return heldThroughWindow (pedalArpeggio());
+        case gChord100Held:  return heldThroughWindow (withVelocity (twoHandChord(), 100));
         default:         return singleNote();
     }
 }
@@ -1041,7 +1184,7 @@ void testRealLibrary (const juce::File& libraryRoot, bool quick)
     juce::String levels, gestures;
     levels << "    " << juce::String ("instrument").paddedRight (' ', 30) << "  gain   cut  loud   est  C4fx\n";
     gestures << "    " << juce::String ("instrument").paddedRight (' ', 30)
-             << "  per gesture: in -> out sample peak / out true peak (dB), limiter GR dB / ms above 0.1 dB / ms until unity;  (a) chord 127 | (b) cluster 127 | (c) arpeggio 127 | (d) chord 100 | (e) glissando 127\n";
+             << "  per gesture: in -> out sample peak / out true peak (dB), limiter GR dB / ms above 0.1 dB / ms until unity;  (a) chord 127 | (b) cluster 127 | (c) arpeggio 127 | (d) chord 100 | (e) glissando 127 | (f) chord 127 held 3 s | (g) arpeggio 127 pedal held 3 s | (h) chord 100 held 3 s\n";
     for (auto& id : ids)
     {
         auto L = measureInstrument (id);
@@ -1075,7 +1218,7 @@ void testRealLibrary (const juce::File& libraryRoot, bool quick)
         if (pk > worstOut) { worstOut = pk; worstOutId = L.id; }
         if (t > worstOutTp) { worstOutTp = t; worstTpId = L.id; }
         check (L.error.isEmpty() && pk <= sampleLimit && t <= tpLimit,
-               "output: " + L.id + " - gestures (a)..(e) and a single note, effects on: sample peak <= -1 dBFS, true peak <= -0.5 dBTP",
+               "output: " + L.id + " - gestures (a)..(h) and a single note, effects on: sample peak <= -1 dBFS, true peak <= -0.5 dBTP",
                L.error.isNotEmpty() ? L.error : "sample " + juce::String (db (pk), 2) + " dBFS, true " + juce::String (db (t), 2) + " dBTP");
     }
     std::cout << "    loudest output: sample " << juce::String (db (worstOut), 2) << " dBFS (" << worstOutId << "), true peak "
@@ -1104,7 +1247,9 @@ void testRealLibrary (const juce::File& libraryRoot, bool quick)
     check (touched[gSingle] == 0, "limiter: never acts on a single note at velocity 127", grSummary (gSingle));
     check (grMax[gChord100] <= 0.5f, "limiter: ten-note chord at velocity 100 (normal loud playing): 0.5 dB of reduction at most", grSummary (gChord100));
     const float estimatedBound = opt.maxLoudPlayingPeakDb - fx::OutputLimiter::kCeilingDb + 1.0f;   // estimate cap + effects + inter-sample peaks
-    for (int gi : { gChord, gCluster, gArpeggio })
+    // Held 3 s, a velocity-100 chord can be limited a little on some instruments (reported, 1 dB at most).
+    check (grMax[gChord100Held] <= 1.0f, "limiter: ten-note chord at velocity 100 held 3 s: 1 dB of reduction at most", grSummary (gChord100Held));
+    for (int gi : { gChord, gCluster, gArpeggio, gChordHeld, gArpeggioHeld })
         check (grMax[gi] <= estimatedBound, "limiter: " + juce::String (gestureNames[gi]) + ": " + juce::String (estimatedBound, 1) + " dB of reduction at most", grSummary (gi));
     check (grMax[gGlissando] <= estimatedBound + 2.0f, "limiter: " + juce::String (gestureNames[gGlissando]) + " (outside the estimate): "
            + juce::String (estimatedBound + 2.0f, 1) + " dB of reduction at most", grSummary (gGlissando));

@@ -657,8 +657,8 @@ void SwellKeysProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     masterGain.skip (numSamples);
 
     // Look-ahead peak limiter, last (always runs: its latency is reported to the host). Bit-exact delay below its
-    // ceiling (-1 dBFS true peak); the instrument levels keep single notes below it and loud velocity-127 gestures
-    // a few dB above it at most.
+    // ceiling (-1 dBFS sample peak, true-peak-aware detection); the instrument levels keep single notes below it and
+    // loud velocity-127 gestures a few dB above it at most.
     {
         const int limited = outputLimiter.process (buffer.getWritePointer (0), buffer.getNumChannels() >= 2 ? buffer.getWritePointer (1) : nullptr,
                                                    numSamples, limiterEnabled.load (std::memory_order_relaxed));
@@ -666,7 +666,7 @@ void SwellKeysProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         {
             limitedSamples.fetch_add (limited, std::memory_order_relaxed);
             const float g = outputLimiter.takeMinGain();
-            if (g < limiterMinGain.load (std::memory_order_relaxed)) limiterMinGain.store (g, std::memory_order_relaxed);
+            fx::lowerAtomicTo (limiterMinGain, g);   // compare-exchange: never lost against takeLimiterMaxReductionDb's exchange
         }
     }
 
