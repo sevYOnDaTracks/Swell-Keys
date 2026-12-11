@@ -75,7 +75,7 @@ SampleAnalysis LibraryIndex::analysisFromVar (const juce::var& v)
 
 bool LibraryIndex::load (const juce::File& file)
 {
-    samples.clear(); manualRoots.clear();
+    samples.clear(); manualRoots.clear(); missing.clear(); libraryRoot = juce::File();
     const auto json = juce::JSON::parse (file);
     if (! json.isObject() || (int) json["formatVersion"] != formatVersion) return false;
     libraryRoot = juce::File (json["root"].toString());
@@ -93,6 +93,7 @@ bool LibraryIndex::load (const juce::File& file)
             auto mr = manualRoots.find (s.relativePath);
             s.manualRoot = mr != manualRoots.end() ? mr->second : -1;
             samples[s.relativePath] = s;
+            if ((bool) v["missing"]) missing.insert (s.relativePath);
         }
     dirty = false;
     return true;
@@ -116,6 +117,7 @@ bool LibraryIndex::save (const juce::File& file) const
         o->setProperty ("mtime", s.modTime);
         o->setProperty ("info", infoToVar (s.info));
         if (s.analysis.done) o->setProperty ("analysis", analysisToVar (s.analysis));
+        if (missing.count (k) > 0) o->setProperty ("missing", true);   // additive field: older readers ignore it
         arr.add (o);
     }
     root->setProperty ("samples", arr);
@@ -129,21 +131,38 @@ bool LibraryIndex::save (const juce::File& file) const
     return ok;
 }
 
-void LibraryIndex::setFrom (const LibraryModel& model)
+void LibraryIndex::setFrom (const LibraryModel& model) { setFrom (model, 0); }
+
+void LibraryIndex::setFrom (const LibraryModel& model, int rootIndex)
 {
-    if (model.root != libraryRoot) samples.clear();
-    libraryRoot = model.root;
+    const auto folder = juce::isPositiveAndBelow (rootIndex, (int) model.roots.size()) ? model.roots[(size_t) rootIndex].folder
+                                                                                        : model.root;
+    const bool sameFolder = folder == libraryRoot;
     std::map<juce::String, SampleEntry> fresh;
     for (auto& inst : model.instruments)
+    {
+        if (inst.rootIndex != rootIndex && ! model.roots.empty()) continue;
         for (auto& s : inst.samples)
         {
             auto copy = s;
             auto old = samples.find (s.relativePath);
+            // Analysis is reused when the file is unchanged (also after a relocation: same relative path, size, date).
             if (! copy.analysis.done && old != samples.end() && old->second.fileSize == s.fileSize && old->second.modTime == s.modTime)
                 copy.analysis = old->second.analysis;
             fresh[s.relativePath] = copy;
         }
+    }
+    std::set<juce::String> stillMissing;
+    if (sameFolder)
+        for (auto& [path, s] : samples)
+            if (fresh.find (path) == fresh.end() && ! folder.getChildFile (path).exists())
+            {
+                fresh[path] = s;   // keeps size / date / analysis: if the same file comes back, nothing is re-read
+                stillMissing.insert (path);
+            }
+    libraryRoot = folder;
     samples.swap (fresh);
+    missing.swap (stillMissing);
     dirty = true;
 }
 
@@ -165,6 +184,22 @@ const SampleEntry* LibraryIndex::findSample (const juce::String& path) const
 {
     auto it = samples.find (path);
     return it != samples.end() ? &it->second : nullptr;
+}
+
+juce::StringArray LibraryIndex::knownPaths() const
+{
+    juce::StringArray a;
+    for (auto& [path, s] : samples) a.add (path);
+    return a;
+}
+
+int LibraryIndex::forgetMissing()
+{
+    const int n = (int) missing.size();
+    for (auto& path : missing) samples.erase (path);
+    missing.clear();
+    if (n > 0) dirty = true;
+    return n;
 }
 
 int LibraryIndex::manualRootFor (const juce::String& path) const

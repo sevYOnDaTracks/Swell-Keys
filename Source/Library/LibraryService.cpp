@@ -1,12 +1,28 @@
 #include "LibraryService.h"
-#include "../Utilities/AppPaths.h"
 
 namespace swellkeys
 {
+namespace
+{
+// A number from Settings.json, or 'fallback' when the key is absent or not a number (hand-edited file).
+int settingInt (const juce::var& settings, const char* key, int fallback, int lo, int hi)
+{
+    const auto v = settings.getProperty (key, {});
+    if (! (v.isInt() || v.isInt64() || v.isDouble())) return fallback;
+    return juce::jlimit (lo, hi, (int) v);
+}
+}
+
 LibraryService::LibraryService() : juce::Thread ("Swell Keys library")
 {
     names.loadBuiltIn();
-    index.load (paths::indexCacheFile());
+    // Machine-wide preferences, shared by every instance (indexes are loaded by the first scan).
+    const auto s = paths::loadSettings();
+    const int mb = settingInt (s, "cacheBudgetMB", defaultCacheMB, minCacheMB, maxCacheMB);
+    cacheMB = mb;
+    cacheBudget = (size_t) mb * 1024 * 1024;
+    options.streaming = streamingModeFromName (s.getProperty ("streamingMode", "auto").toString());
+    options.preloadFrames = settingInt (s, "preloadFrames", defaultPreloadFrames, minPreloadFrames, maxPreloadFrames);
     current = std::make_shared<LibraryModel>();
     startThread (juce::Thread::Priority::normal);
 }
@@ -19,7 +35,7 @@ LibraryService::~LibraryService()
     stopThread (10000);
     drainRetired();
     const juce::ScopedLock sl (indexLock);
-    if (index.isDirty()) index.save (paths::indexCacheFile());
+    saveDirtyIndexes();
 }
 
 std::shared_ptr<const LibraryModel> LibraryService::model() const
@@ -32,10 +48,94 @@ juce::File LibraryService::root() const { return paths::libraryRoot(); }
 
 void LibraryService::rescan() { scanRequested = true; notify(); }
 
-void LibraryService::relocate (const juce::File& newRoot)
+void LibraryService::relocate (const juce::File& newRoot) { relocateLibrary ({}, newRoot); }
+
+juce::String LibraryService::importLibrary (const juce::File& folder)
 {
-    paths::setLibraryRoot (newRoot);
+    juce::String error;
+    const auto label = paths::addExtraLibraryRoot (folder, error);
+    lastErrorText = error;
+    if (label.isNotEmpty()) rescan();
+    return label;
+}
+
+bool LibraryService::removeLibrary (const juce::String& label)
+{
+    if (! paths::removeExtraLibraryRoot (label))
+    {
+        lastErrorText = juce::String (juce::CharPointer_UTF8 ("Biblioth\xc3\xa8que inconnue : ")) + label;
+        return false;
+    }
+    lastErrorText = {};
+    {
+        // The scan thread owns the indexes: it drops this one (and deletes its file) at the next scan.
+        const juce::ScopedLock sl (stateLock);
+        removedLabels.addIfNotAlreadyThere (label);
+    }
     rescan();
+    return true;
+}
+
+bool LibraryService::relocateLibrary (const juce::String& label, const juce::File& folder)
+{
+    juce::String error;
+    const bool ok = paths::relocateLibraryRoot (label, folder, error);
+    lastErrorText = error;
+    if (ok) rescan();
+    return ok;
+}
+
+void LibraryService::forgetMissing()
+{
+    forgetRequested = true;
+    rescan();
+}
+
+juce::String LibraryService::streamingModeName (StreamingMode m)
+{
+    return m == StreamingMode::off ? "off" : m == StreamingMode::always ? "always" : "auto";
+}
+
+StreamingMode LibraryService::streamingModeFromName (const juce::String& n)
+{
+    if (n == "off") return StreamingMode::off;
+    if (n == "always") return StreamingMode::always;
+    return StreamingMode::automatic;
+}
+
+StreamingMode LibraryService::streamingMode() const { const juce::ScopedLock sl (cacheLock); return options.streaming; }
+int LibraryService::preloadFrames() const            { const juce::ScopedLock sl (cacheLock); return options.preloadFrames; }
+
+void LibraryService::setStreaming (StreamingMode mode, int frames)
+{
+    frames = juce::jlimit ((int) minPreloadFrames, (int) maxPreloadFrames, frames);
+    paths::updateSettings ([&] (juce::DynamicObject& o)
+    {
+        o.setProperty ("streamingMode", streamingModeName (mode));
+        o.setProperty ("preloadFrames", frames);
+    });
+    const juce::ScopedLock sl (cacheLock);
+    if (options.streaming == mode && options.preloadFrames == frames) return;
+    options.streaming = mode;
+    options.preloadFrames = frames;
+    // Cached instruments were built with the old settings: the next request reloads. Instances playing one
+    // keep their own reference, so nothing in use is freed here.
+    cache.clear();
+    updateCacheBytes();
+}
+
+void LibraryService::setCacheBudget (size_t bytes)
+{
+    cacheBudget.store (bytes);
+    trimCache();
+}
+
+void LibraryService::setCacheBudgetMB (int mb)
+{
+    mb = juce::jlimit ((int) minCacheMB, (int) maxCacheMB, mb);
+    paths::updateSettings ([&] (juce::DynamicObject& o) { o.setProperty ("cacheBudgetMB", mb); });
+    cacheMB = mb;
+    setCacheBudget ((size_t) mb * 1024 * 1024);
 }
 
 void LibraryService::setLoadOptions (const LoadOptions& o)
@@ -50,9 +150,41 @@ void LibraryService::setManualRoot (const juce::String& path, int note)
 {
     {
         const juce::ScopedLock sl (indexLock);
-        index.setManualRoot (path, note);
+        indexFor ({}).setManualRoot (path, note);
     }
     rescan();
+}
+
+void LibraryService::setManualRoot (const juce::String& instrumentId, const juce::String& path, int note)
+{
+    // The scanned entry knows its library (a main-library folder may itself start with '+'); the id is parsed
+    // only for an instrument that is not in the current model.
+    auto label = LibraryScanner::labelOfId (instrumentId);
+    const auto m = model();
+    if (const auto* e = m->find (instrumentId); e != nullptr && juce::isPositiveAndBelow (e->rootIndex, (int) m->roots.size()))
+        label = m->roots[(size_t) e->rootIndex].label;
+    {
+        const juce::ScopedLock sl (indexLock);
+        indexFor (label).setManualRoot (path, note);
+    }
+    rescan();
+}
+
+LibraryIndex& LibraryService::indexFor (const juce::String& label)
+{
+    auto it = indexes.find (label);
+    if (it == indexes.end())
+    {
+        it = indexes.emplace (label, LibraryIndex()).first;
+        it->second.load (paths::indexCacheFile (label));   // missing / other format: starts empty
+    }
+    return it->second;
+}
+
+void LibraryService::saveDirtyIndexes()
+{
+    for (auto& [label, idx] : indexes)
+        if (idx.isDirty()) idx.save (paths::indexCacheFile (label));
 }
 
 void LibraryService::registerClient (std::shared_ptr<Client> c)
@@ -90,26 +222,58 @@ void LibraryService::updateCacheBytes()
 void LibraryService::saveIndexNow()
 {
     const juce::ScopedLock sl (indexLock);
-    index.save (paths::indexCacheFile());
+    saveDirtyIndexes();
 }
 
 void LibraryService::doScan()
 {
     scanning = true;
     scanRequested = false;
-    const auto rootDir = paths::libraryRoot();
-    DisplayNames n = names;
-    n.loadOverrides (rootDir);
+    const auto settings = paths::libraryRoots();
+    const bool forget = forgetRequested.exchange (false);
+    juce::StringArray removed;
+    {
+        const juce::ScopedLock sl (stateLock);
+        removed.swapWith (removedLabels);
+    }
+    auto inSettings = [&] (const juce::String& label)
+    {
+        for (auto& r : settings) if (r.label == label) return true;
+        return false;
+    };
     LibraryModel m;
     {
         // Only the index lock is held while scanning (seconds on a cold disk): the UI never takes it.
         const juce::ScopedLock sl (indexLock);
-        m = LibraryScanner::scan (rootDir, n, &index, [this] { return threadShouldExit(); });
-        if (! threadShouldExit() && rootDir.isDirectory())
+        for (auto& label : removed)
+            if (! inSettings (label))   // not re-imported in the meantime
+            {
+                indexes.erase (label);
+                paths::indexCacheFile (label).deleteFile();
+            }
+        for (auto it = indexes.begin(); it != indexes.end();)   // removed by another instance
+            it = inSettings (it->first) ? std::next (it) : indexes.erase (it);
+
+        std::vector<LibraryScanner::Root> roots;
+        for (auto& r : settings)
         {
-            index.setFrom (m);
-            index.save (paths::indexCacheFile());
+            auto& idx = indexFor (r.label);
+            const bool available = r.folder != juce::File() && r.folder.isDirectory();
+            // An unavailable library keeps its index untouched (the disk may come back).
+            if (forget && available) idx.forgetMissing();
+            LibraryScanner::Root root { r.folder, r.label, names, &idx };
+            if (available) root.names.loadOverrides (r.folder);
+            roots.push_back (std::move (root));
         }
+        m = LibraryScanner::scan (roots, [this] { return threadShouldExit(); });
+        if (! threadShouldExit())
+            for (size_t i = 0; i < m.roots.size(); ++i)
+                if (m.roots[i].available)
+                {
+                    auto& idx = indexFor (m.roots[i].label);
+                    idx.setFrom (m, (int) i);
+                    idx.save (paths::indexCacheFile (m.roots[i].label));
+                }
     }
     {
         const juce::ScopedLock sl (cacheLock);
@@ -122,6 +286,7 @@ void LibraryService::doScan()
     }
     scanning = false;
     scannedOnce = true;
+    ++scansDone;
     // Every client re-resolves its instrument against the new model.
     {
         const juce::ScopedLock sl (clientsLock);
@@ -200,7 +365,8 @@ void LibraryService::serveClients()
             {
                 LoadOptions opt;
                 { const juce::ScopedLock sl (cacheLock); opt = options; }
-                auto result = loadInstrument (*entry, modelNow->root, opt,
+                // Paths are relative to the instrument's own library folder (main or imported).
+                auto result = loadInstrument (*entry, entry->libraryRoot, opt,
                                               [this, c, gen] { return threadShouldExit() || c->requestGeneration.load() != gen; },
                                               &c->progress);
                 if (result.error == "cancelled") continue;   // a newer request arrived: serve it on the next pass
@@ -208,7 +374,9 @@ void LibraryService::serveClients()
                 inst = result.instrument;
                 {
                     const juce::ScopedLock sl (indexLock);
-                    for (auto& [path, a] : result.analyses) index.updateAnalysis (path, a);
+                    auto& idx = indexFor (juce::isPositiveAndBelow (entry->rootIndex, (int) modelNow->roots.size())
+                                              ? modelNow->roots[(size_t) entry->rootIndex].label : juce::String());
+                    for (auto& [path, a] : result.analyses) idx.updateAnalysis (path, a);
                 }
                 const juce::ScopedLock sl (cacheLock);
                 if (inst != nullptr) { cache[id] = { inst, juce::Time::getMillisecondCounter() }; updateCacheBytes(); }
@@ -239,7 +407,7 @@ void LibraryService::run()
         if (juce::Time::getMillisecondCounter() - lastIndexSave > 5000)
         {
             const juce::ScopedLock sl (indexLock);
-            if (index.isDirty()) index.save (paths::indexCacheFile());
+            saveDirtyIndexes();
             lastIndexSave = juce::Time::getMillisecondCounter();
         }
         wait (100);
