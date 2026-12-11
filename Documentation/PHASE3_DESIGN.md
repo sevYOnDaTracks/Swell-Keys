@@ -49,16 +49,21 @@ Le label d'une bibliothèque importée est fixé à l'import (nom du dossier, re
   au chargement. Les samples ne sont jamais copiés.
 - Les effets Delay et Reverb sont des paramètres comme les autres (ids `dly*` / `rev*`, indice de version 2) : ils
   sont dans `parameters`. Un preset qui ne les contient pas (instrument, bibliothèque, ancien preset utilisateur) les
-  remet à leur valeur par défaut, c'est-à-dire **allumés, en léger** (`params::defaults` dans
-  `Source/Parameters/Parameters.h` : Reverb Hall HQ 16 %, 1,8 s, pré-delay 15 ms, taille 55 %, tone 60 %, damping
-  50 %, largeur 100 % ; Delay synchro 1/8D, feedback 20 %, mix 9 %, coupe-bas 250 Hz, coupe-haut 4,5 kHz, Ping-Pong,
-  largeur 80 %). Ces valeurs font partie du preset : juste après le chargement il n'est pas « EDITED » et Reset
+  remet à leur valeur par défaut, c'est-à-dire **allumés, aux réglages du propriétaire** (`params::defaults` dans
+  `Source/Parameters/Parameters.h` : Reverb Ambient HQ 25 %, 3,27 s, pré-delay 15 ms, taille 70 %, tone 60 %, damping
+  50 %, largeur 100 % ; Delay synchro 1/4, feedback 20 %, mix 10 %, coupe-bas 250 Hz, coupe-haut 4,5 kHz, Ping-Pong,
+  largeur 80 %). De même pour l'enveloppe (attaque 0 ms, decay 2 s, sustain 100 %, release 450 ms, courbe
+  **Linéaire** ; Exponentielle jusqu'à ces réglages). Ces valeurs font partie du preset : juste après le chargement il n'est pas « EDITED » et Reset
   Preset y revient. Un preset qui stocke ses effets garde exactement ses valeurs (éteints compris). Les sections de
   Reverse et de modulation n'existent pas encore (phases 5 et 7) : elles ne sont pas écrites.
 - Projet DAW : un état qui contient les `rev*` / `dly*` les restaure tels quels. Un projet enregistré avant les effets
   (aucun `revOn` / `dlyOn` dans l'état, v1 ou v2) les restaure **éteints** (`setStateInformation`), pour qu'un mix
   existant ne change pas de son ; les valeurs du preset mémorisées pour « EDITED » / Reset les notent éteints aussi
-  (ce que le preset appliquait alors). Recliquer le preset donne les effets légers.
+  (ce que le preset appliquait alors). Recliquer le preset donne les effets par défaut.
+- Courbe d'enveloppe : tout état enregistré contient tous les paramètres (`envCurve` existe depuis 0.1.0), donc un
+  projet garde sa courbe. `params::legacyDefaults` donne l'ancien défaut (Exponentielle) à ce qui ne la contient pas :
+  l'instantané d'un projet v1 (les valeurs que son preset d'instrument appliquait alors), un instantané ou un état
+  sans `envCurve` (aucune version n'en écrit ; garde-fou).
   Toute section inconnue lue dans un fichier est conservée telle quelle au ré-enregistrement.
 - Migration : `formatVersion` absent ou 0 → lu comme 1 ; version supérieure → lu au mieux, jamais écrasé sans
   Save As.
@@ -124,7 +129,7 @@ Le label d'une bibliothèque importée est fixé à l'import (nom du dossier, re
 - État v2 (`kStateFormatVersion = 2`) : paramètres APVTS, `instrumentId`, `presetKey`, `presetName`,
   `presetSnapshot` (JSON id → valeur réelle). À la restauration, les paramètres viennent du projet, jamais du preset.
   Migration v1 : `presetKey = "inst:" + instrumentId`, nom = nom affiché de l'instrument (ou l'id, corrigé après le
-  scan), instantané = valeurs par défaut. Version future : les champs connus sont lus.
+  scan), instantané = valeurs par défaut de 0.1 / 0.2 (défauts actuels, courbe Exponentielle, effets éteints). Version future : les champs connus sont lus.
 - Interface : barre de preset (nom, marque « EDITED », catégorie, précédent / suivant dans l'ordre affiché par le
   navigateur, aléatoire sur le filtre courant, favori, menu Save), navigateur (`UI/Components/BrowserPanel`), page
   Library & Settings en surimpression (`UI/Components/LibraryPage`), fenêtres de saisie et de confirmation

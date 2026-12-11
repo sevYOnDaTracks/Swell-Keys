@@ -45,14 +45,24 @@ Résultats mesurés et défauts corrigés : `Documentation/TEST_REPORT.md`.
   `UserData.json` (dossier de support), partagés par toutes les instances.
 - Charger un preset règle **tous** les paramètres (valeur du preset, sinon valeur par défaut) comme des gestes
   d'automation. Un preset dont l'instrument manque applique ses réglages, reste muet et l'affiche.
-- Reverb et Delay sont **allumés en léger par défaut** : tout preset qui ne stocke pas ses propres effets (presets
-  d'instrument, `.skpreset` de bibliothèque sans effets, anciens presets utilisateur) et toute nouvelle instance les
-  chargent (Reverb Hall HQ 16 %, 1,8 s ; Delay 1/8D synchro, feedback 20 %, mix 9 %, Ping-Pong). Ils ajoutent
-  environ −14 dB d'énergie sous le signal sec pendant la note (mesuré sur les instruments réels, voir
-  `Documentation/TEST_REPORT.md`). Un preset enregistré avec ses effets (éteints compris) garde ses valeurs.
+- Réglages par défaut = ceux du propriétaire, réglés à l'oreille (« moderne, tous les presets dans le même registre ;
+  l'utilisateur baissera lui-même ») : tout preset qui ne stocke pas ses propres valeurs (presets d'instrument,
+  `.skpreset` de bibliothèque sans ces valeurs, anciens presets utilisateur) et toute nouvelle instance les chargent
+  (`params::defaults`) :
+  - Delay allumé, Ping-Pong, synchro 1/4 (484 ms à 124 BPM ; 375 ms hors synchro), mix 10 %, feedback 20 %,
+    largeur 80 %, coupe-bas 250 Hz, coupe-haut 4,50 kHz ;
+  - Reverb allumée, Ambient, HQ, mix 25 %, longueur 3,27 s, taille 70 %, pré-delay 15 ms, tone 60 %, damping 50 %,
+    largeur 100 % ;
+  - Amp Envelope : attaque 0 ms, decay 2,00 s, sustain 100 %, release 450 ms, courbe **Linéaire** (LIN) ;
+  - Playing : vélocité 85 %, transposition 0, fine 0, bend 2 demi-tons, 128 voix.
+  Les effets ajoutent environ −9 à −10 dB d'énergie sous le signal sec pendant la note, le même registre sur tous
+  les instruments mesurés (voir `Documentation/TEST_REPORT.md`). Un preset qui stocke ses valeurs (effets éteints,
+  courbe Exponentielle…) les garde.
 - Projet DAW (état v2) : paramètres du projet (jamais remplacés par ceux du preset), clé, nom et valeurs du preset
   (pour « EDITED » et Reset). Les projets de la phase 2 (v1) sont migrés vers le preset de leur instrument. Un projet
-  enregistré avant l'arrivée des effets les rouvre éteints (le mix ne change pas).
+  enregistré avant l'arrivée des effets les rouvre éteints (le mix ne change pas). Chaque projet enregistre tous les
+  paramètres : un ancien projet garde sa courbe d'enveloppe (Exponentielle, l'ancien défaut) et ses effets tels
+  quels ; pour un projet v1, « EDITED » et Reset se réfèrent à la courbe Exponentielle de l'époque.
 
 ## Niveau de sortie
 

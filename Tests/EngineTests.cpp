@@ -1279,13 +1279,13 @@ static void testPresetsInProcessor()
         PresetData d;
         d.name = "Bright Sine";
         d.instrumentId = idB;
-        d.parameters = { { params::id::attack, 1.5f }, { params::id::transpose, 5.0f }, { params::id::envCurve, 0.0f } };
+        d.parameters = { { params::id::attack, 1.5f }, { params::id::transpose, 5.0f }, { params::id::envCurve, 1.0f } };
         const auto brightKey = pm.saveNew (d);
         setReal (p, params::id::release, 3.0f);
         setReal (p, params::id::velocitySens, 40.0f);
         check (brightKey.isNotEmpty() && p.loadPreset (brightKey), "loadPreset (user preset)", p.getPresetError());
         check (std::abs (realValue (p, params::id::attack) - 1.5f) < 1e-3f && realValue (p, params::id::transpose) == 5.0f
-               && realValue (p, params::id::envCurve) == 0.0f, "preset values applied (attack 1.5 s, transpose +5, linear curve)");
+               && realValue (p, params::id::envCurve) == 1.0f, "preset values applied (attack 1.5 s, transpose +5, exponential curve)");
         check (std::abs (realValue (p, params::id::release) - 0.45f) < 1e-3f && std::abs (realValue (p, params::id::velocitySens) - 85.0f) < 1e-3f,
                "parameters absent from the preset go back to their defaults", juce::String (realValue (p, params::id::release)));
         check (p.getSelectedInstrumentId() == idB && p.getCurrentPresetKey() == brightKey && p.getCurrentPresetName() == "Bright Sine",
@@ -1364,10 +1364,15 @@ static void testPresetsInProcessor()
             auto v1Default = p.apvts.copyState();
             v1Default.setProperty ("stateFormatVersion", 1, nullptr);
             v1Default.setProperty ("instrumentId", idC, nullptr);
+            // Saved by 0.1 / 0.2 at their defaults: the curve was Exponential then (params::legacyDefaults).
+            v1Default.getChildWithProperty ("id", juce::String (params::id::envCurve)).setProperty ("value", 1.0f, nullptr);
             const auto mb2 = stateWith (v1Default);
             SwellKeysProcessor q2;
             q2.setStateInformation (mb2.getData(), (int) mb2.getSize());
-            check (! q2.isPresetModified(), "v1 state with default parameters: not modified");
+            check (! q2.isPresetModified() && realValue (q2, params::id::envCurve) == 1.0f,
+                   "v1 state with default parameters: not modified, keeps its Exponential curve");
+            q2.resetPreset();
+            check (! q2.isPresetModified() && realValue (q2, params::id::envCurve) == 1.0f, "v1 state: Reset Preset keeps the Exponential curve of that time");
             auto v1Unknown = v1Default;
             v1Unknown.setProperty ("instrumentId", "Nowhere/Gone", nullptr);
             const auto mb3 = stateWith (v1Unknown);
@@ -1503,8 +1508,8 @@ static void takeScreenshots (const juce::File& root, const juce::File& outDir)
     se->setSize (SwellKeysEditor::designWidth, SwellKeysEditor::designHeight);
     se->refreshNow();
     pumpMessages (300);
-    snapshot (*ed, outDir.getChildFile ("main-library.png"));   // preset as loaded: light reverb + delay on (the default)
-    snapshot (*ed, outDir.getChildFile ("fx-main-on.png"));     // effects on: delay synced (division + ms), reverb Hall
+    snapshot (*ed, outDir.getChildFile ("main-library.png"));   // preset as loaded: the owner's default reverb + delay + envelope
+    snapshot (*ed, outDir.getChildFile ("fx-main-on.png"));     // effects on: delay synced 1/4 (division + ms), reverb Ambient
 
     // Effects area, both effects switched off.
     setReal (p, params::id::dlyOn, 0.0f);

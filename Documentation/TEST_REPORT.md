@@ -132,6 +132,64 @@ suréchantillonnage), d'où le plafond à −0,3 dBFS. Un défaut trouvé par le
 comme `1 − (1 − g) × coef` en float se bloquait à quelques ulps sous 1 (plus jamais bit-exact) ; le gain est
 maintenant gardé sous forme de réduction.
 
+## Réglages par défaut du propriétaire (11 décembre 2026, branche worktree-wf_aef4541f-539-1)
+
+`SwellKeysTests` : **708 / 708** synthétiques, **819 / 819** sur `Banque & preset`, **788 / 788** en `--quick`,
+captures **19 / 19** (avant : 702 / 812). La capture principale (`main-library.png`) montre exactement les valeurs
+du propriétaire sur chaque bouton (vérifiée à l'œil).
+
+### Effets par défaut (réglages du propriétaire)
+
+Demande du propriétaire (réglé à l'oreille dans FL Studio) : garder ses réglages de delay, de reverb et d'enveloppe
+comme défauts ; la reverb légère était trop douce, il veut quelque chose de plus moderne, tous les presets dans le
+même registre ; l'utilisateur baissera lui-même. Ils remplacent les « effets légers » (Reverb Hall 16 %, 1,8 s,
+taille 55 % ; Delay 1/8D, mix 9 % ; courbe Exponentielle).
+
+Valeurs (`params::defaults`) : Delay allumé, Ping-Pong, synchro 1/4 (484 ms à 124 BPM, testé ; 375 ms hors
+synchro), mix 10 %, feedback 20 %, largeur 80 %, coupe-bas 250 Hz, coupe-haut 4,50 kHz ; Reverb allumée, Ambient, HQ,
+mix 25 %, longueur 3,27 s, taille 70 %, pré-delay 15 ms, tone 60 %, damping 50 %, largeur 100 % ; Amp Envelope
+attaque 0 ms, decay 2,00 s, sustain 100 %, release 450 ms, courbe **Linéaire** (avant : Exponentielle ; les autres
+valeurs d'enveloppe et de jeu — vélocité 85 %, transposition 0, fine 0, bend 2, 128 voix — étaient déjà celles-là).
+CPU des deux effets à ces valeurs : 78 à 80 µs par bloc de 512 à 48 kHz (0,73 à 0,75 % du temps réel ; avant 72 µs,
+0,68 %), HQ gardé car < 1 %.
+
+Mesure : accord de 4 notes vélocité 100 tenu 2 s, rendu avec les effets moins rendu sec (même instrument,
+processeurs neufs) = ce que les effets ajoutent ; puis accord fortissimo de 10 notes pour la crête. Entre
+parenthèses dans la 1re colonne : reverb seule / delay seul ; « avant » = effets légers précédents.
+
+| Instrument | Ajout pendant la note | Ajout dans la 1 s après note-off (vs sec à ce moment) | Crête ff 10 notes sec → effets |
+|---|---|---|---|
+| Keys/Classic Rhodes (1er lancement) | −9,0 dB (−9,0 / −24,8) ; avant −14,8 | −16,6 dB (−2,5 dB) ; avant −28,9 | −3,6 → −3,0 dBFS |
+| Piano/Cinematic (1er piano) | −8,8 dB (−8,9 / −21,4) ; avant −14,1 | −23,9 dB (+0,5 dB) ; avant −34,6 | −2,8 → −3,0 dBFS |
+| Organ/Church | −10,2 dB (−10,3 / −20,8) ; avant −13,7 | −15,4 dB (−4,0 dB) ; avant −25,0 | −3,2 → −3,7 dBFS |
+| Percusive/Celeste | −9,2 dB (−9,8 / −22,2) ; avant −13,7 | −32,7 dB (+11,5 dB) ; avant −46,3 | −1,8 → −1,9 dBFS |
+| Plucks/Classic marimba | −9,6 dB (−9,8 / −23,2) ; avant −14,3 | −40,6 dB (+18,9 dB) ; avant −62,5 | **+3,9 → +3,9 dBFS** |
+| Keys/Tone (synthétique) | −9,4 dB (−9,3 / −22,4) ; avant −14,1 | −18,5 dB (+29,4 dB) ; avant −29,2 | −3,2 → −3,1 dBFS |
+
+Les dB sont des rapports d'énergie à l'énergie sèche de la note. L'espace ajouté monte d'environ 5 dB (−9 à −10 dB
+au lieu de −14 dB), presque tout par la reverb ; l'instrument sec reste devant. Même registre partout : 1,4 dB
+d'écart entre les instruments mesurés (testé : < 3 dB). La queue après note-off monte de 9,6 à 21,9 dB par rapport
+aux effets légers (reverb plus longue et plus forte) : sur Rhodes et Organ elle reste à −16 / −15 dB de la note,
+presque au niveau du son sec à ce moment (−2,5 / −4,0 dB) — c'est le registre demandé, pas un défaut caché.
+Crête : les effets ajoutent au plus 0,6 dB (Rhodes, −3,6 → −3,0 dBFS, toujours sous −1 dBFS) ; avant 0,3 dB. Le
+marimba sature **déjà à sec** sur 10 notes fortissimo (+3,9 dBFS) : niveau de l'instrument, pas des effets (défaut
+signalé, non corrigé ici).
+
+Critère testé (« registre par défaut ») : ajout pendant la note entre −13 et −4 dB (plus présent que l'ancien
+réglage léger, sec toujours devant), queue après note-off sous −12 dB de la note, crête < −1 dBFS sur l'instrument du
+premier lancement (sinon au plus +0,5 dB sur un sec déjà saturé), écart entre instruments < 3 dB.
+
+Règles testées : preset d'instrument, `.skpreset` de bibliothèque sans ces valeurs, preset utilisateur antérieur aux
+effets → effets et courbe Linéaire par défaut ; `.skpreset` avec sa section d'effets et sa courbe, preset utilisateur
+aux effets réglés → exactement ses valeurs ; preset utilisateur enregistré effets éteints → reste éteint (Reset
+aussi) ; nouvelle instance → toutes les valeurs du propriétaire (valeur et texte affiché) ; pas « EDITED » juste
+après chargement, Reset Preset revient aux valeurs du propriétaire ; projet avec effets → exact ; projet sans
+`rev*` / `dly*` (v2 et v1) → effets éteints, courbe Exponentielle gardée, pas « EDITED », Reset garde les deux.
+Courbe des anciens projets : chaque état enregistré contient tous les paramètres (`envCurve` existe depuis 0.1.0),
+donc un ancien projet garde sa courbe telle qu'enregistrée ; l'instantané d'un projet v1 (qui n'en a pas) prend
+l'ancien défaut Exponentiel (`params::legacyDefaults`), pour ne pas paraître « EDITED » ni être changé par Reset ;
+un état sans `envCurve` (aucune version n'en écrit) restaure Exponentielle (testé).
+
 ## Illustrations + effets légers par défaut (11 décembre 2026, commit 324c0c4)
 
 Validation finale sur main : `SwellKeysTests` **702 / 702** synthétiques, **812 / 812** sur `Banque & preset` ;
@@ -141,7 +199,7 @@ chaque affichage, images préparées sans l'échelle de l'écran, cache d'images
 Illustrations : 9 JPEG intégrés (1,8 Mo), une image par catégorie et 4 instruments avec la leur ; dossier
 `~/Music/Swell Audio/Swell Keys/Illustrations/` pour en ajouter sans recompiler.
 
-### Effets légers par défaut
+### Effets légers (remplacés)
 
 Demande du propriétaire : Reverb et Delay allumés, en léger, sur tous les presets cliqués (sinon le son est plat et
 sec). `SwellKeysTests` : **648 / 648** synthétiques, **756 / 756** sur `Banque & preset` (726 / 726 en `--quick`).
@@ -173,6 +231,9 @@ Règles testées : preset d'instrument, `.skpreset` de bibliothèque sans effets
 valeurs ; preset utilisateur enregistré effets éteints → reste éteint (Reset aussi) ; nouvelle instance → effets
 légers ; pas « EDITED » juste après chargement, Reset Preset revient aux effets légers ; projet avec effets → exact ;
 projet sans `rev*` / `dly*` (v2 et v1) → effets éteints, pas « EDITED », Reset les laisse éteints.
+
+Les effets légers de cette validation (Reverb Hall 16 %, 1,8 s ; Delay 1/8D, mix 9 %) sont remplacés par les
+réglages du propriétaire : mesures et règles dans « Effets par défaut (réglages du propriétaire) » ci-dessus.
 
 ## Phase 3 + Delay/Reverb (11 décembre 2026, version 0.2.0, commit 8cc4112)
 

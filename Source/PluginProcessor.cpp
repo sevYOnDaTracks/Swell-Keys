@@ -731,6 +731,17 @@ void SwellKeysProcessor::setStateInformation (const void* data, int size)
             state.appendChild (v, nullptr);
             switchedOff.add (sw);
         }
+    // A parameter whose default changed since the first releases (params::legacyDefaults): every project stores it (all
+    // parameters are in every saved state), so this only guards a state that lacks it - it keeps the sound it had then,
+    // not the new default.
+    for (auto& lg : params::legacyDefaults)
+        if (! state.getChildWithProperty ("id", juce::String (lg.id)).isValid())
+        {
+            juce::ValueTree v ("PARAM");
+            v.setProperty ("id", juce::String (lg.id), nullptr);
+            v.setProperty ("value", lg.value, nullptr);
+            state.appendChild (v, nullptr);
+        }
     // The parameters are the project's: never replaced by the preset's values.
     apvts.replaceState (state);
 
@@ -757,11 +768,16 @@ void SwellKeysProcessor::setStateInformation (const void* data, int size)
         if (const auto* e = library->model()->find (id)) name = e->displayName;
         else { name = id; nameFromId = ! library->hasScanned(); }
         values = defaultValues();
+        for (auto& lg : params::legacyDefaults) values[lg.id] = lg.value;   // that preset's defaults then (Exponential curve)
     }
     // The preset's values as it applied them then: the effects did not exist, so they were off (keeps "not edited"
     // for an untouched old project, and Reset Preset does not switch them on behind the mix).
     if (! values.empty())
     {
+        // A snapshot always lists every parameter of the build that saved it: one that lacks a parameter whose default
+        // changed was taken when the old default applied.
+        for (auto& lg : params::legacyDefaults)
+            if (values.count (lg.id) == 0) values[lg.id] = lg.value;
         for (auto& sw : switchedOff)
             if (version < 2 || values.count (sw) == 0) values[sw] = 0.0f;
         // A snapshot taken before the effects existed, in a state that does store them (the project was saved again
