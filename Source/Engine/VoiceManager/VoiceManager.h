@@ -5,10 +5,14 @@
 namespace swellkeys
 {
 // Polyphony, voice allocation and stealing, sustain pedal, repeated notes, release triggers.
-// Audio thread only (except prepare). Fixed pool: no allocation while playing.
+// Audio thread only (except construction, prepare and destruction). Fixed pool: no allocation while playing.
+// Streamed samples use channels of the process-wide DiskStreamer (held here, so it outlives every voice).
 class VoiceManager
 {
 public:
+    VoiceManager();
+    ~VoiceManager();   // gives every streaming channel back
+
     static constexpr int kMaxPolyphony = 256;
     static constexpr int kSpareVoices = 64;          // voices fading out after being stolen don't count
     static constexpr int kPoolSize = kMaxPolyphony + kSpareVoices;
@@ -38,12 +42,20 @@ public:
     void killSlot (int slot) noexcept;     // fast fade of voices using an instrument slot
     void resetImmediately() noexcept;      // hard stop (prepare / reset only)
 
+    // Offline rendering (call every block with AudioProcessor::isNonRealtime()): streamed voices wait for late
+    // data (bounded, see DiskStreamer::kNonRealtimeWaitMs) instead of fading out with an underrun.
+    void setNonRealtime (bool offline) noexcept { streamContext.nonRealtime = offline; }
+    bool isNonRealtime() const noexcept { return streamContext.nonRealtime; }
+    DiskStreamer& getStreamer() const noexcept { return streamer.getObject(); }   // statistics: underruns(), activeStreams(), ramBytes()
+    int streamingChannelsHeld() const noexcept;      // channels used by this manager, including ones being given back
+
     // Adds every voice into the buffers. semis = fine tune + pitch bend, ramped over the block.
     void render (float* left, float* right, int numSamples, float semisStart, float semisEnd) noexcept;
 
     int activeVoiceCount() const noexcept;           // all sounding voices, including fading ones
     int countForSlot (int slot) const noexcept;
-    // True while a voice plays from the slot or a key / pedal-held note may still fire a release trigger from it.
+    // True while a voice plays from the slot, a key / pedal-held note may still fire a release trigger from it,
+    // or a streaming channel taken for it has not been acknowledged idle by the streamer thread yet.
     bool isSlotInUse (int slot) const noexcept;
     bool isSustainDown() const noexcept { return sustainDown; }
     bool isKeyDown (int note) const noexcept { return juce::isPositiveAndBelow (note, 128) && keyDown[(size_t) note]; }
@@ -56,6 +68,8 @@ private:
     void fireReleaseTriggers (int note) noexcept;
     void clearNoteInfo() noexcept;
 
+    juce::SharedResourcePointer<DiskStreamer> streamer;
+    Voice::StreamContext streamContext;
     std::array<Voice, kPoolSize> voices;
     Settings settings;
     bool sustainDown = false;
@@ -67,5 +81,7 @@ private:
     std::array<int, 128> rrCounter {};
     juce::uint64 ageCounter = 0;
     juce::Random random;
+
+    JUCE_DECLARE_NON_COPYABLE (VoiceManager)   // voices point at streamContext
 };
 }

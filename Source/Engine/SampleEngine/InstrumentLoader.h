@@ -30,10 +30,18 @@ struct LoadResult
     std::vector<std::pair<juce::String, SampleAnalysis>> analyses;   // fresh analysis results for the index cache
 };
 
-// Decodes every sample of 'entry' into RAM and builds the zones. Runs on a background thread.
+// Decodes every sample of 'entry' and builds the zones. Runs on a background thread.
+// Streaming (LoadOptions::streaming): 'always' streams every sample longer than its playback start + preloadFrames
+// (+ a margin), 'automatic' does the same when estimateDecodedBytes(entry) > streamAboveBytes, 'off' never streams.
+// Looped samples always stay fully in RAM. A streamed sample keeps frames [0, start + preloadFrames) in RAM; its
+// analysis uses the whole file unless the entry carries a cached analysis (SampleEntry::analysis.done), in which
+// case only the resident part is read. LoadResult::analyses only lists fresh analyses.
 // 'cancel' is polled between files; 'progress' receives 0..1.
 LoadResult loadInstrument (const InstrumentEntry& entry, const juce::File& libraryRoot, const LoadOptions&,
                            std::function<bool()> cancel, std::atomic<float>* progress);
+
+// Decoded size in RAM of every sample of the entry if nothing were streamed (from the scanned headers).
+juce::int64 estimateDecodedBytes (const InstrumentEntry&);
 
 // Builds the zones / key map / level of an instrument whose samples are already filled (also used by tests).
 void finaliseInstrument (Instrument&, const std::vector<int>& sampleRoots, const std::vector<int>& sampleVelocities,

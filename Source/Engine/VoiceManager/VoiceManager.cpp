@@ -2,6 +2,23 @@
 
 namespace swellkeys
 {
+VoiceManager::VoiceManager()
+{
+    streamContext.streamer = &streamer.getObject();
+    streamContext.owner = this;
+    for (auto& v : voices) v.setStreamContext (&streamContext);
+}
+
+VoiceManager::~VoiceManager()
+{
+    for (auto& v : voices) v.hardStop();
+}
+
+int VoiceManager::streamingChannelsHeld() const noexcept
+{
+    return streamer->channelsHeldBy (this);
+}
+
 void VoiceManager::prepare (double sampleRate)
 {
     for (auto& v : voices) { v.hardStop(); v.prepare (sampleRate); }
@@ -215,6 +232,6 @@ bool VoiceManager::isSlotInUse (int slot) const noexcept
 {
     if (countForSlot (slot) > 0) return true;
     for (auto& n : noteInfo) if (n.slot == slot && n.instrument != nullptr) return true;
-    return false;
+    return streamer->isSlotBusy (this, slot);
 }
 }
