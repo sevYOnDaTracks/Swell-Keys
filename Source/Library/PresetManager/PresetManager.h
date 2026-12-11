@@ -71,7 +71,10 @@ public:
     bool load (const juce::String& key, PresetData& out, juce::String& error) const;
 
     // User presets. saveNew writes a new file (new UUID) and returns its key; overwrite replaces the file of an
-    // existing user preset (same UUID). Both return an empty key on failure.
+    // existing user preset (same UUID). Both return an empty key on failure. A file with no id of its own (none, or
+    // shared with a copy) gets a new UUID when it is overwritten or renamed: overwrite returns the new key,
+    // keyForFile() finds it after rename(); favourites, recents and tags follow. Presets written by a newer format
+    // version are never overwritten or renamed (Save As only).
     juce::String saveNew (PresetData);
     juce::String overwrite (const juce::String& userKey, PresetData);
     bool rename (const juce::String& userKey, const juce::String& newName);
@@ -80,13 +83,40 @@ public:
 
     UserData& userData() noexcept { return data; }
 
+    // Preset files that could not be read (skipped), one human readable line each.
+    const juce::StringArray& problems() const noexcept { return problemList; }
+    // Why the last saveNew / overwrite / rename / remove / importFile failed (empty after a success).
+    const juce::String& lastError() const noexcept { return error; }
+    // Key of the library or user preset stored in this file (empty if none). A user preset whose file had no usable
+    // id gets a new UUID (so a new key) the first time it is overwritten or renamed: this finds it again.
+    juce::String keyForFile (const juce::File&) const;
+
+    // Tests: delete removed presets directly; true (default) moves them to the trash, as the user expects.
+    void setMoveToTrash (bool shouldMove) noexcept { moveToTrash = shouldMove; }
+
+    // Lower case, accents removed ("Électrique" -> "electrique"): what search and sorting compare.
+    static juce::String foldForSearch (const juce::String&);
+
 private:
     void rebuild();
+    void scanLibraryPresets();
+    void scanUserPresets();
+    PresetInfo infoFromFile (const PresetData&, PresetSource, const juce::String& key, const juce::File&) const;
+    void resolveCategory (PresetInfo&) const;
+    juce::File uniqueUserFile (const juce::String& presetName, const juce::File& currentFile) const;
+    juce::String storeUserPreset (const PresetInfo&, PresetData);
+    juce::String fail (const juce::String& message);
+    const PresetInfo* findUser (const juce::String& key);
     std::shared_ptr<const LibraryModel> model;
     std::vector<PresetInfo> presets;
     std::map<juce::String, size_t> byKey;
     std::vector<PresetInfo> userPresets, libraryPresets;   // parsed files, merged by rebuild()
     juce::File userFolderOverride;
     UserData data;
+    std::map<juce::String, juce::String> userFileIds;     // user key -> id stored in its file ("" when none)
+    juce::StringArray libraryProblems, userProblems, problemList;
+    juce::String error;
+    bool userScanned = false;
+    bool moveToTrash = true;
 };
 }

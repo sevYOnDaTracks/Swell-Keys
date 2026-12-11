@@ -40,6 +40,8 @@ bool fromVar (const juce::var&, PresetData& out, juce::String& error);
 bool read (const juce::File&, PresetData& out, juce::String& error);
 // Atomic write (temporary file, then replace). Creates the parent folder.
 bool write (const juce::File&, const PresetData&);
+// The same atomic write for any text (unique hidden temporary in the same folder, then replace; removed on failure).
+bool writeAtomically (const juce::File&, const juce::String& text);
 // A file name that is valid on macOS and Windows for this preset name (no extension).
 juce::String safeFileName (const juce::String& presetName);
 }
