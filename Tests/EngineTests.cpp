@@ -1509,6 +1509,14 @@ static void takeScreenshots (const juce::File& root, const juce::File& outDir)
     se->refreshNow();
     pumpMessages (300);
     snapshot (*ed, outDir.getChildFile ("main-library.png"));   // preset as loaded: the owner's default reverb + delay + envelope
+    {
+        // Header wordmark at 2x (logo, divider, "Swell Keys" and its tagline) to judge the typography up close.
+        auto img = ed->createComponentSnapshot ({ 0, 0, 560, 76 }, true, 2.0f);
+        auto file = outDir.getChildFile ("header-wordmark@2x.png");
+        file.deleteFile();
+        juce::FileOutputStream os (file);
+        check (os.openedOk() && juce::PNGImageFormat().writeImageToStream (img, os), "screenshot " + file.getFullPathName());
+    }
     snapshot (*ed, outDir.getChildFile ("fx-main-on.png"));     // effects on: delay synced 1/4 (division + ms), reverb Ambient
 
     // Effects area, both effects switched off.

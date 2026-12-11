@@ -17,8 +17,9 @@ inline const juce::Colour textDim    { 0xff95999f };
 inline const juce::Colour danger     { 0xffd9715f };
 }
 
+// Text fonts: the embedded Geist typeface (Regular / SemiBold), identical on macOS and Windows.
 juce::Font uiFont (float height, bool bold = false);
-juce::Font displayFont (float height);   // headings: lighter, letter-spaced by the caller
+juce::Font displayFont (float height, bool semibold = false);   // headings and the wordmark
 
 void drawSpacedText (juce::Graphics&, const juce::String&, juce::Rectangle<float>, juce::Font, float kerning, juce::Justification);
 // Five-pointed favourite star centred in 'area' (outline, or filled when 'filled').

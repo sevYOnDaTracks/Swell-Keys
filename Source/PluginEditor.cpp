@@ -204,6 +204,31 @@ void SwellKeysEditor::layoutContent()
     prepareArt();
 }
 
+namespace
+{
+// One line of text drawn on a baseline; returns its advance width.
+float drawOnBaseline (juce::Graphics& g, const juce::String& t, juce::Font f, float x, float baseline)
+{
+    juce::GlyphArrangement ga;
+    ga.addLineOfText (f, t, x, baseline);
+    ga.draw (g);
+    return juce::GlyphArrangement::getStringWidth (f, t);
+}
+}
+
+void SwellKeysEditor::paintWordmark (juce::Graphics& g, float x)
+{
+    // Product lock-up: "Swell" Regular + "Keys" SemiBold (the logo already says swell, the product name leads), near-zero
+    // tracking; tagline in small SemiBold caps, champagne, moderate tracking. Baselines sit on the logo's own lines:
+    // the name on "swell" (its l's reach the logo's ascenders), the tagline on "AUDIO" with the same cap height.
+    constexpr float nameSize = 27.0f, nameTracking = 0.005f, nameBaseline = 36.5f, taglineBaseline = 53.5f;
+    g.setColour (colours::text);
+    const float advance = drawOnBaseline (g, "Swell ", displayFont (nameSize).withExtraKerningFactor (nameTracking), x - 1.0f, nameBaseline);
+    drawOnBaseline (g, "Keys", displayFont (nameSize, true).withExtraKerningFactor (nameTracking), x - 1.0f + advance, nameBaseline);
+    g.setColour (colours::champagne);
+    drawOnBaseline (g, "PREMIUM KEYBOARD COLLECTION", uiFont (10.5f, true).withExtraKerningFactor (0.12f), x, taglineBaseline);
+}
+
 void SwellKeysEditor::paintContent (juce::Graphics& g)
 {
     // Background: deep black with a soft warm light from the top centre.
@@ -226,11 +251,7 @@ void SwellKeysEditor::paintContent (juce::Graphics& g)
         g.setOpacity (1.0f);
         g.setColour (colours::border);
         g.drawVerticalLine (juce::roundToInt (24.0f + w + 18.0f), 20.0f, 56.0f);
-        const float tx = 24.0f + w + 36.0f;
-        g.setColour (colours::text);
-        drawSpacedText (g, "Swell Keys", { tx, 16.0f, 240.0f, 26.0f }, displayFont (22.0f), 0.32f, juce::Justification::centredLeft);
-        g.setColour (colours::champagne);
-        drawSpacedText (g, "PREMIUM KEYBOARD COLLECTION", { tx, 42.0f, 240.0f, 16.0f }, uiFont (10.5f, true), 0.3f, juce::Justification::centredLeft);
+        paintWordmark (g, 24.0f + w + 36.0f);
     }
 
     // Preset strip: the active preset, its category, a dot when its settings were changed.
@@ -254,7 +275,7 @@ void SwellKeysEditor::paintContent (juce::Graphics& g)
     g.setColour (colours::champagne);
     auto category = presetCategory.toUpperCase();
     if (presetModified) category << "   " << juce::String (juce::CharPointer_UTF8 ("\xc2\xb7")) << "   EDITED";
-    drawSpacedText (g, category, pa.withTrimmedTop (32).withTrimmedBottom (4).toFloat(), uiFont (10.5f, true), 0.25f, juce::Justification::centred);
+    drawSpacedText (g, category, pa.withTrimmedTop (32).withTrimmedBottom (4).toFloat(), uiFont (10.5f, true), 0.18f, juce::Justification::centred);
     if (proc.isLoading())
     {
         const auto bar = presetArea.toFloat().reduced (12.0f, 0).withTop ((float) presetArea.getBottom() - 4.0f).withHeight (2.0f);
@@ -273,8 +294,8 @@ void SwellKeysEditor::paintContent (juce::Graphics& g)
     g.setColour (colours::border.withAlpha (0.7f));
     g.drawRoundedRectangle (rp.reduced (0.5f), 12.0f, 1.0f);
     g.setColour (colours::champagne);
-    drawSpacedText (g, "AMP ENVELOPE", rp.withHeight (46.0f).withTrimmedLeft (22.0f), uiFont (12.5f, true), 0.3f, juce::Justification::centredLeft);
-    drawSpacedText (g, "PLAYING", { rp.getX() + 22.0f, (float) velocity.getY() - 44.0f, 200.0f, 30.0f }, uiFont (12.5f, true), 0.3f, juce::Justification::centredLeft);
+    drawSpacedText (g, "AMP ENVELOPE", rp.withHeight (46.0f).withTrimmedLeft (22.0f), uiFont (12.5f, true), 0.2f, juce::Justification::centredLeft);
+    drawSpacedText (g, "PLAYING", { rp.getX() + 22.0f, (float) velocity.getY() - 44.0f, 200.0f, 30.0f }, uiFont (12.5f, true), 0.2f, juce::Justification::centredLeft);
     g.setColour (colours::border.withAlpha (0.6f));
     g.drawHorizontalLine (velocity.getY() - 52, rp.getX() + 18.0f, rp.getRight() - 18.0f);
 
@@ -432,9 +453,9 @@ void SwellKeysEditor::paintStage (juce::Graphics& g)
             g.fillEllipse (juce::Rectangle<float> (560.0f, 300.0f).withCentre (c));
         }
         g.setColour (colours::champagne);
-        drawSpacedText (g, instCategory.toUpperCase(), { st.getX(), top + 12.0f, st.getWidth(), 18.0f }, uiFont (12.5f, true), 0.4f, juce::Justification::centred);
+        drawSpacedText (g, instCategory.toUpperCase(), { st.getX(), top + 12.0f, st.getWidth(), 18.0f }, uiFont (12.5f, true), 0.25f, juce::Justification::centred);
         g.setColour (colours::text);
-        drawSpacedText (g, instName, { st.getX() + 20.0f, top + 28.0f, st.getWidth() - 40.0f, 44.0f }, displayFont (34.0f), 0.04f, juce::Justification::centred);
+        drawSpacedText (g, instName, { st.getX() + 20.0f, top + 28.0f, st.getWidth() - 40.0f, 44.0f }, displayFont (34.0f), 0.01f, juce::Justification::centred);
         const auto details = juce::Rectangle<float> (st.getX() + 24.0f, top + 74.0f, st.getWidth() - 48.0f, st.getBottom() - top - 78.0f).toNearestInt();
         g.setFont (uiFont (13.5f));
         g.setColour (err.isNotEmpty() ? colours::danger : colours::textDim);
@@ -508,11 +529,11 @@ void SwellKeysEditor::paintStage (juce::Graphics& g)
     const float blockH = 18.0f + 6.0f + 46.0f + 14.0f + 40.0f;
     float y = st.getY() + juce::jmax (14.0f, (st.getHeight() - blockH) * 0.5f);
     g.setColour (colours::champagne);
-    drawSpacedText (g, instCategory.toUpperCase(), { tx, y, tw, 18.0f }, uiFont (12.5f, true), 0.4f, juce::Justification::centredLeft);
+    drawSpacedText (g, instCategory.toUpperCase(), { tx, y, tw, 18.0f }, uiFont (12.5f, true), 0.25f, juce::Justification::centredLeft);
     y += 24.0f;
     g.setColour (colours::text);
     const auto titleFont = displayFont (instName.length() > 18 ? 32.0f : 38.0f);
-    drawSpacedText (g, instName, { tx - 1.0f, y, st.getWidth() * 0.62f, 46.0f }, titleFont, 0.04f, juce::Justification::centredLeft);
+    drawSpacedText (g, instName, { tx - 1.0f, y, st.getWidth() * 0.62f, 46.0f }, titleFont, 0.01f, juce::Justification::centredLeft);
     y += 52.0f;
     g.setColour (colours::champagne.withAlpha (0.7f));
     g.fillRect (tx, y, 34.0f, 1.5f);

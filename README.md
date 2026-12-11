@@ -126,6 +126,8 @@ Source/
   Parameters/          paramètres automatisables à identifiants stables
   UI/                  thème Swell Keys (LookAndFeel), navigateur de presets, page Library & Settings, fenêtres
                        asynchrones (aucune boucle modale), clavier, vu-mètre, Illustrations (images par nom + cache)
+                       police Geist intégrée (Regular / SemiBold, comme les autres plug-ins Swell, identique sur
+                       macOS et Windows ; SIL Open Font License 1.1, texte dans Resources/Fonts/OFL.txt)
   Licence/             module de licence commun Swell (Ed25519)
 ```
 
