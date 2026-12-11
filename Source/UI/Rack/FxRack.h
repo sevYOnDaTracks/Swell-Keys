@@ -1,37 +1,75 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "FxModule.h"
-#include "../Components/EffectsPanel.h"
 #include <memory>
 #include <vector>
+
+class SwellKeysProcessor;
 
 namespace swellkeys::ui
 {
 // The effects area of the main page: a compact horizontal rack of modules in signal order
-// (Reverse | Delay | Reverse Reverb | Reverb), scrolling horizontally when phase 6 modules no longer fit.
-// See Documentation/PHASE5_DESIGN.md §6.2.
-//
-// SCAFFOLD STATE: wraps the existing EffectsPanel (Delay + Reverb) at the same bounds, so the main page looks and
-// behaves exactly as before. addModule() keeps modules but does not show them yet. Package D replaces the inside.
-class FxRack : public juce::Component
+// (Reverse | Delay | Reverse Reverb | Reverb). See Documentation/PHASE5_DESIGN.md §6.2.
+// Phase 6 adds modules with addModule(): when they no longer fit, the strip scrolls horizontally (trackpad, wheel,
+// drag on empty space), chevrons appear at both ends over an edge fade and dots under the strip show where you are.
+// None of that is shown while everything fits.
+class FxRack : public juce::Component, private juce::Timer
 {
 public:
-    // 'delayMs' / 'hostBpm': what the processor runs at (read on the message thread).
-    FxRack (juce::AudioProcessorValueTreeState&, std::function<double()> delayMs, std::function<double()> hostBpm);
+    explicit FxRack (SwellKeysProcessor&);
     ~FxRack() override;
 
     void resized() override;
-    void refresh();   // re-reads switches and readouts at once (a timer does it continuously)
+    void paint (juce::Graphics&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void refresh();   // re-reads switches, readouts and pictures at once (a timer does it continuously)
 
-    // Modules sorted by chain position; when their total width exceeds the rack, the strip scrolls (phase 6).
+    // Modules sorted by chain position (see rackpos in RackModules.h).
     void addModule (std::unique_ptr<FxModule>, int chainPosition);
+    std::unique_ptr<FxModule> removeModule (const juce::String& moduleId);   // tests (the dummy module)
     int getNumModules() const noexcept { return (int) modules.size(); }
+    FxModule* getModule (int index) const noexcept { return juce::isPositiveAndBelow (index, (int) modules.size()) ? modules[(size_t) index].get() : nullptr; }
+    FxModule* findModule (const juce::String& moduleId) const noexcept;
+    juce::StringArray getModuleIds() const;
 
-    // Scaffold: the panel the rack currently wraps (tests, screenshots).
-    EffectsPanel& getEffectsPanel() noexcept { return panel; }
+    // Scrolling (only while the modules do not fit).
+    bool isOverflowing() const noexcept { return contentWidth() > getWidth(); }
+    int getScrollOffset() const noexcept { return juce::roundToInt (offset); }
+    int getMaxScroll() const noexcept { return juce::jmax (0, contentWidth() - getWidth()); }
+    void setScrollOffset (int px, bool animate = false);
+    void stepModule (int direction);                 // what a chevron click does: snaps to the next / previous module
+    bool isChevronShown (bool right) const noexcept;
+    bool areDotsShown() const noexcept { return isOverflowing(); }
+    juce::Rectangle<int> getStripArea() const noexcept;   // where the modules sit (above the dots when overflowing)
+
+    // A click on a module's name / chevron.
+    std::function<void (const juce::String& moduleId)> onExpand;
+
+    static constexpr int kGap = 8, kDotsHeight = 14, kChevronWidth = 34;
 
 private:
-    EffectsPanel panel;
+    void timerCallback() override;
+    int contentWidth() const noexcept;
+    void layoutModules();
+    void backgroundDrag (int phase, juce::Point<int>);
+
+    class Chevron : public juce::Button
+    {
+    public:
+        Chevron (bool r) : juce::Button (r ? "Next modules" : "Previous modules"), right (r) { setTooltip (getName()); }
+        void paintButton (juce::Graphics&, bool over, bool down) override;
+    private:
+        bool right;
+    };
+
     std::vector<std::unique_ptr<FxModule>> modules;
+    Chevron leftChevron { false }, rightChevron { true };
+    float offset = 0.0f, target = 0.0f;
+    float dragStartOffset = 0.0f;
+    int dragStartX = 0;
+    bool dragActive = false;
 };
 }

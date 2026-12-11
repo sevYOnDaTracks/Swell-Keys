@@ -12,51 +12,59 @@ public:
     void paintButton (juce::Graphics&, bool over, bool down) override;
 };
 
-// The EFFECTS area of the main page: Delay then Reverb, side by side, in signal order. Every control is attached to
-// its parameter; a module switched off is dimmed (its controls stay usable). The delay shows the time it really runs
-// at when it is synced to the host tempo.
+// Every parameter of one effect (Delay or Reverb) at a comfortable size: the detail editor of a rack module
+// (Documentation/PHASE5_DESIGN.md §6.2), opened by a click on the module's name. Header (power, name, mode or
+// algorithm), the module's picture, then two rows of knobs and the switches. Every control is attached to its
+// parameter; switched off, the controls are dimmed but stay usable. The delay shows the time it really runs at.
 class EffectsPanel : public juce::Component, private juce::Timer
 {
 public:
+    enum class Effect { delay, reverb };
     // 'delayMs' / 'hostBpm': what the processor runs at (read on the message thread).
-    EffectsPanel (juce::AudioProcessorValueTreeState&, std::function<double()> delayMs, std::function<double()> hostBpm);
+    EffectsPanel (juce::AudioProcessorValueTreeState&, Effect, std::function<double()> delayMs, std::function<double()> hostBpm);
     ~EffectsPanel() override;
     void paint (juce::Graphics&) override;
     void resized() override;
     void refresh();   // re-reads the switches and the delay time at once (the timer does it 15 times a second)
 
+    Effect getEffect() const noexcept { return effect; }
+    // The parameters this panel's controls are attached to (tests: "holds every parameter of the module").
+    const juce::StringArray& getBoundParameterIds() const noexcept { return boundIds; }
+    // Space kept free at the right of the header (the detail editor's close button).
+    void setHeaderRightReserve (int px) { headerReserve = px; resized(); }
+
     // Tests.
-    bool isDelayTimeKnobShown() const noexcept     { return delayTime.isVisible(); }
-    bool isDelayDivisionKnobShown() const noexcept { return delayDivision.isVisible(); }
+    bool isDelayTimeKnobShown() const noexcept     { return delayTimeKnob != nullptr && delayTimeKnob->isVisible(); }
+    bool isDelayDivisionKnobShown() const noexcept { return delayDivisionKnob != nullptr && delayDivisionKnob->isVisible(); }
     juce::String getDelayReadout() const           { return readoutMain; }
-    float getModuleAlpha (bool reverb) const noexcept { return reverb ? reverbMix.getAlpha() : delayMix.getAlpha(); }
+    float getControlsAlpha() const noexcept        { return mix.getAlpha(); }
+    static constexpr int kHeaderHeight = 60;
 
 private:
     void timerCallback() override { refresh(); }
-    void layoutModule (juce::Rectangle<int> card, bool reverb);
 
     juce::AudioProcessorValueTreeState& state;
+    Effect effect;
     std::function<double()> getDelayMs, getBpm;
     using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
     using ComboAttachment = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
 
+    PowerButton power;
+    juce::ComboBox mode;                  // delay mode / reverb algorithm
+    juce::TextButton toggle;              // SYNC / HQ
+    Knob mix;
     // Delay
-    PowerButton delayPower { "Switch the delay on or off" };
-    juce::ComboBox delayMode;
-    Knob delayMix, delayTime, delayDivision, delayFeedback, delayWidth, delayLowCut, delayHighCut;
-    juce::TextButton delaySync { "SYNC" };
-    std::unique_ptr<ButtonAttachment> delayPowerAtt, delaySyncAtt;
-    std::unique_ptr<ComboAttachment> delayModeAtt;
-    // Reverb
-    PowerButton reverbPower { "Switch the reverb on or off" };
-    juce::ComboBox reverbAlgo;
-    Knob reverbMix, reverbLength, reverbSize, reverbPredelay, reverbTone, reverbDamping, reverbWidth;
-    juce::TextButton reverbHQ { "HQ" };
-    std::unique_ptr<ButtonAttachment> reverbPowerAtt, reverbHQAtt;
-    std::unique_ptr<ComboAttachment> reverbAlgoAtt;
+    std::unique_ptr<Knob> delayTimeKnob, delayDivisionKnob;
+    // The other knobs, in display order.
+    std::vector<std::unique_ptr<Knob>> knobs;
+    std::unique_ptr<ButtonAttachment> powerAtt, toggleAtt;
+    std::unique_ptr<ComboAttachment> modeAtt;
+    juce::StringArray boundIds;
 
-    juce::Rectangle<int> delayCard, reverbCard, readoutArea;
-    bool delayOn = false, reverbOn = false, synced = true;
+    juce::Rectangle<int> visualArea, readoutArea;
+    int headerReserve = 0;
+    bool on = false, synced = true;
     juce::String readoutMain, readoutSub;
+    float shownA = -1.0f, shownB = -1.0f;
 };
 }

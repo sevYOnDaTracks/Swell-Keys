@@ -15,6 +15,10 @@ inline const juce::Colour glow       { 0xfff1d49e };
 inline const juce::Colour text       { 0xfff4f2ed };
 inline const juce::Colour textDim    { 0xff95999f };
 inline const juce::Colour danger     { 0xffd9715f };
+// Keys metal family: accents of the three Reverse sections (Sample / Tempo / Reverse Reverb).
+inline const juce::Colour sampleAccent { 0xffd6b77d };   // champagne
+inline const juce::Colour tempoAccent  { 0xffc98f6b };   // copper
+inline const juce::Colour reverbAccent { 0xffb9c2c9 };   // platinum
 }
 
 juce::Font uiFont (float height, bool bold = false);
