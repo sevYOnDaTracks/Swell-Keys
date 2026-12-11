@@ -2,17 +2,19 @@
 #include "LibraryScanner/LibraryScanner.h"
 #include "LibraryIndexer/LibraryIndex.h"
 #include "../Engine/SampleEngine/InstrumentLoader.h"
+#include "../Utilities/AppPaths.h"
 #include <juce_events/juce_events.h>
 #include <memory>
 
 namespace swellkeys
 {
 // One per process (juce::SharedResourcePointer), shared by every Swell Keys instance:
-//  - scans the library on a background thread and keeps the model,
+//  - scans every library folder (main + imported, see paths::libraryRoots) on a background thread and keeps the model,
 //  - loads instruments for each plugin instance (latest request wins), never on the audio thread,
 //  - shares loaded instruments between instances and keeps a small LRU cache within a memory budget,
 //  - releases instruments retired by the audio threads (so nothing is ever freed on an audio thread),
-//  - persists the versioned index (LibraryIndex.json).
+//  - persists one versioned index per library folder (LibraryIndex*.json, see paths::indexCacheFile),
+//  - persists the cache budget and the streaming settings (Settings.json).
 class LibraryService : public juce::ChangeBroadcaster, private juce::Thread, private juce::AsyncUpdater
 {
 public:
@@ -53,9 +55,20 @@ public:
     std::shared_ptr<const LibraryModel> model() const;
     bool isScanning() const noexcept { return scanning.load(); }
     bool hasScanned() const noexcept { return scannedOnce.load(); }
+    int scanCount() const noexcept { return scansDone.load(); }   // completed scans (lets a caller wait for a rescan)
     void rescan();                                     // async; ChangeBroadcaster fires when done
-    void relocate (const juce::File& newRoot);         // remembers the new root and rescans
-    juce::File root() const;
+    void relocate (const juce::File& newRoot);         // main library: relocateLibrary ("", newRoot)
+    juce::File root() const;                           // main library folder
+
+    // Libraries (message thread). Each change is saved in Settings.json, then a rescan starts. When one fails,
+    // lastError() says why (French, for the UI). Library files are never touched.
+    juce::String importLibrary (const juce::File& folder);                      // label of the new library, or ""
+    bool removeLibrary (const juce::String& label);                             // imported library; its index is deleted
+    bool relocateLibrary (const juce::String& label, const juce::File& folder); // "" = main; label and ids kept
+    juce::String lastError() const { return lastErrorText; }
+    // Missing samples are reported until their file comes back or until this is called (see LibraryIndex):
+    // forgets the missing samples of every available library, then rescans.
+    void forgetMissing();
 
     void registerClient (std::shared_ptr<Client>);
     void unregisterClient (const std::shared_ptr<Client>&);
@@ -63,11 +76,29 @@ public:
     void wake() { notify(); }
 
     size_t cachedBytes() const noexcept { return cacheBytes.load(); }   // lock-free (UI timer)
-    void setCacheBudget (size_t bytes) noexcept { cacheBudget.store (bytes); }
-    LoadOptions loadOptions() const { return options; }
-    void setLoadOptions (const LoadOptions& o);        // affects the next loads (tests / tools)
-    void setManualRoot (const juce::String& relativePath, int midiNote);   // mapping correction, then rescan
-    void saveIndexNow();
+    size_t cacheBudgetBytes() const noexcept { return cacheBudget.load(); }
+    void setCacheBudget (size_t bytes);                // not persisted (tests / tools); trims at once
+    // Persisted cache budget (Settings.json "cacheBudgetMB", 128..8192, default 1024). Trims at once: instruments
+    // no instance uses are dropped, least recently used first, until the cache fits.
+    static constexpr int minCacheMB = 128, maxCacheMB = 8192, defaultCacheMB = 1024;
+    int cacheBudgetMB() const noexcept { return cacheMB.load(); }
+    void setCacheBudgetMB (int megabytes);
+    // Persisted streaming settings (Settings.json "streamingMode" off|auto|always, "preloadFrames" 8192..262144,
+    // default 65536), passed to the loader in LoadOptions. A change drops the cached instruments so the next
+    // loads use it (instruments in use stay alive in their instances until replaced).
+    static constexpr int minPreloadFrames = 8192, maxPreloadFrames = 262144, defaultPreloadFrames = 65536;
+    StreamingMode streamingMode() const;
+    int preloadFrames() const;
+    void setStreaming (StreamingMode, int preloadFrames);
+    static juce::String streamingModeName (StreamingMode);           // "off", "auto", "always"
+    static StreamingMode streamingModeFromName (const juce::String&); // unknown -> automatic
+
+    LoadOptions loadOptions() const { const juce::ScopedLock sl (cacheLock); return options; }
+    void setLoadOptions (const LoadOptions& o);        // affects the next loads (tests / tools), not persisted
+    void setManualRoot (const juce::String& relativePath, int midiNote);   // main library: mapping correction, then rescan
+    // Any library: 'relativePath' is relative to the library of 'instrumentId' (as in SampleEntry::relativePath).
+    void setManualRoot (const juce::String& instrumentId, const juce::String& relativePath, int midiNote);
+    void saveIndexNow();                               // writes every index with unsaved changes
 
 private:
     void run() override;
@@ -77,20 +108,27 @@ private:
     void drainRetired();
     void trimCache();
     void updateCacheBytes();   // with cacheLock held
+    LibraryIndex& indexFor (const juce::String& label);   // with indexLock held; loads the index file on first use
+    void saveDirtyIndexes();   // with indexLock held
 
-    // cacheLock: cache + options (held briefly). indexLock: the persistent index (held during a scan,
-    // never by the UI). Order when both are needed: cacheLock, then indexLock.
-    mutable juce::CriticalSection modelLock, clientsLock, cacheLock, indexLock;
+    // cacheLock: cache + options (held briefly). indexLock: the persistent indexes (held during a scan,
+    // never by the UI except for setManualRoot). stateLock: pending removals (held briefly).
+    // Order when several are needed: cacheLock, then indexLock.
+    mutable juce::CriticalSection modelLock, clientsLock, cacheLock, indexLock, stateLock;
     std::shared_ptr<const LibraryModel> current;
-    LibraryIndex index;
+    std::map<juce::String, LibraryIndex> indexes;      // by library label ("" = main)
+    juce::StringArray removedLabels;                   // removed libraries whose index file must go (stateLock)
     DisplayNames names;
     std::vector<std::shared_ptr<Client>> clients;
     struct CacheEntry { Instrument::Ptr instrument; juce::uint32 lastUsed = 0; };
     std::map<juce::String, CacheEntry> cache;
     std::atomic<size_t> cacheBytes { 0 };
-    std::atomic<size_t> cacheBudget { (size_t) 1024 * 1024 * 1024 };   // 1 GB of decoded instruments kept for instant recall
-    std::atomic<bool> scanRequested { true }, scanning { false }, scannedOnce { false };
+    std::atomic<size_t> cacheBudget { (size_t) defaultCacheMB * 1024 * 1024 };   // decoded instruments kept for instant recall
+    std::atomic<int> cacheMB { defaultCacheMB };
+    std::atomic<bool> scanRequested { true }, scanning { false }, scannedOnce { false }, forgetRequested { false };
+    std::atomic<int> scansDone { 0 };
     LoadOptions options;
+    juce::String lastErrorText;                        // message thread
     juce::uint32 lastIndexSave = 0;
 };
 }
