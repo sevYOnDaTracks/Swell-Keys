@@ -268,15 +268,9 @@ void BrowserPanel::rebuildRows()
                 if ((c.isEmpty() ? kUncategorised : c).equalsIgnoreCase (cat)) members.push_back (i);
             }
             if (members.empty()) continue;
-            // Thumbnail: the category's illustration (its folder name, then its display name), scaled now so that
-            // painting the list only draws it.
-            const auto thumb = art->findCategory (entries[(size_t) members.front()].categoryFolder, cat);
-            if (thumb.isNotEmpty())
-            {
-                const auto t = thumbnailArea (list.getRowHeight());
-                const float sc = pixelScale();
-                art->getCover (thumb, juce::roundToInt (t.getWidth() * sc), juce::roundToInt (t.getHeight() * sc), 0.5f, kThumbFocusY, kThumbZoom);
-            }
+            // Thumbnail: the category's illustration (its folder name, then its display name; one that cannot be
+            // decoded is skipped), scaled below so that painting the list only draws it.
+            const auto thumb = art->resolveCategory (entries[(size_t) members.front()].categoryFolder, cat);
             rows.push_back ({ true, cat, (int) members.size(), -1, thumb });
             for (int i : members) groupedOrder.push_back (entries[(size_t) i]);
             if (collapsed.count (cat) > 0) continue;
@@ -286,10 +280,27 @@ void BrowserPanel::rebuildRows()
     else
         for (int i = 0; i < (int) entries.size(); ++i) rows.push_back ({ false, entries[(size_t) i].category, 0, i, {} });
 
+    prepareThumbnails();
     list.updateContent();
     list.repaint();
     repaint (countArea);
     repaint();
+}
+
+void BrowserPanel::prepareThumbnails()
+{
+    const auto t = thumbnailArea (list.getRowHeight());
+    const float sc = pixelScale();
+    for (auto& r : rows)
+        if (r.header && r.art.isNotEmpty())
+            art->getCover (r.art, juce::roundToInt (t.getWidth() * sc), juce::roundToInt (t.getHeight() * sc), 0.5f, kThumbFocusY, kThumbZoom);
+}
+
+void BrowserPanel::parentHierarchyChanged()
+{
+    // Placed in the editor (its scale) and later on screen (the display's): the thumbnails at that size.
+    juce::Component::SafePointer<BrowserPanel> safe (this);
+    juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->prepareThumbnails(); });
 }
 
 juce::Rectangle<float> BrowserPanel::thumbnailArea (int rowHeight) const
@@ -527,7 +538,7 @@ void BrowserPanel::paintListBoxItem (int row, juce::Graphics& g, int w, int h, b
         float textX = 24.0f;
         if (rw.art.isNotEmpty())
         {
-            // Small rounded thumbnail of the category's illustration (normally a cache hit: made in rebuildRows).
+            // Small rounded thumbnail of the category's illustration (a cache hit: made by prepareThumbnails).
             const auto t = thumbnailArea (h);
             const float sc = g.getInternalContext().getPhysicalPixelScaleFactor();
             const auto img = art->getCover (rw.art, juce::roundToInt (t.getWidth() * sc), juce::roundToInt (t.getHeight() * sc), 0.5f, kThumbFocusY, kThumbZoom);

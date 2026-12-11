@@ -752,8 +752,21 @@ void SwellKeysProcessor::setStateInformation (const void* data, int size)
     // The preset's values as it applied them then: the effects did not exist, so they were off (keeps "not edited"
     // for an untouched old project, and Reset Preset does not switch them on behind the mix).
     if (! values.empty())
+    {
         for (auto& sw : switchedOff)
             if (version < 2 || values.count (sw) == 0) values[sw] = 0.0f;
+        // A snapshot taken before the effects existed, in a state that does store them (the project was saved again
+        // by a build that had the effects, with their older defaults): the snapshot has no effect values, and the
+        // parameters' current defaults are not what that preset applied. The switches were off then; the other
+        // effect settings are the project's own (inaudible while off), so Reset Preset leaves them as they are.
+        for (auto* fxId : params::effectIds)
+        {
+            const juce::String fid (fxId);
+            if (values.count (fid) > 0) continue;
+            if (fid == params::id::revOn || fid == params::id::dlyOn) values[fid] = 0.0f;
+            else if (auto* p = apvts.getParameter (fid)) values[fid] = p->convertFrom0to1 (p->getValue());
+        }
+    }
     {
         const juce::ScopedLock sl (uiLock);
         presetKey = key;

@@ -208,6 +208,123 @@ void testUserFolder()
     folder.deleteRecursively();
 }
 
+
+//==============================================================================
+// Files with an image name that cannot be decoded: never read again on every paint, something else is shown.
+void testUndecodable()
+{
+    section ("Illustrations: files that cannot be decoded");
+    auto folder = testTempFolder().getChildFile ("swellkeys-art-broken");
+    folder.deleteRecursively();
+    folder.createDirectory();
+    const auto catA = encode (red, red, 32, 32), instA = encode (green, green, 32, 32), catB = encode (blue, blue, 32, 32);
+    const auto png = encode (yellow, yellow, 64, 64);
+    // A PNG cut after its header (truncated download): looks like a PNG, does not decode.
+    const juce::MemoryBlock truncated (png.getData(), juce::jmin ((size_t) 48, png.getSize()));
+    // A HEIC renamed to .png (its first bytes are not a PNG / JPEG).
+    const char heic[] = "\0\0\0\x18" "ftypheic\0\0\0\0mif1heic";
+    bool written = folder.getChildFile ("Alpha - Sine A.png").replaceWithData (truncated.getData(), truncated.getSize())
+                   && folder.getChildFile ("Category - Alpha.png").replaceWithData (heic, sizeof (heic))
+                   && folder.getChildFile ("Beta - Sine B.png").replaceWithData (truncated.getData(), truncated.getSize());
+    check (written, "broken user images written (temporary folder)");
+    Illustrations art ({ { "Category - Alpha.png", catA.getData(), catA.getSize() },
+                         { "Alpha - Sine A.png", instA.getData(), instA.getSize() },
+                         { "Category - Beta.png", catB.getData(), catB.getSize() } },
+                       folder);
+    const auto* cat = art.entry ("category - alpha");
+    check (cat != nullptr && ! cat->fromUserFolder && near (art.getImage ("category - alpha").getPixelAt (5, 5), red),
+           "a file that is not a JPEG / PNG inside (renamed HEIC) is left out: the embedded image stays");
+    check (! art.rescanIfChanged(), "the left-out file does not make the folder look changed at every check");
+
+    // Truncated user file replacing an embedded image: the embedded one is used, the file is not read again.
+    const auto inst = art.getImage ("alpha - sine a");
+    const int afterFallback = art.decodeCount();
+    check (inst.isValid() && near (inst.getPixelAt (5, 5), green) && ! art.entry ("alpha - sine a")->fromUserFolder && ! art.hasFailed ("alpha - sine a"),
+           "a user file that fails to decode gives way to the embedded image of the same name", describe (inst.getPixelAt (5, 5)));
+
+    // Truncated file with no embedded image: remembered as failed, never decoded again.
+    const int before = art.decodeCount();
+    const bool firstInvalid = ! art.getImage ("beta - sine b").isValid();
+    const int afterFirst = art.decodeCount();
+    bool allInvalid = firstInvalid;
+    for (int i = 0; i < 90; ++i)   // three seconds of 30 Hz paints
+        allInvalid &= ! art.getCover ("beta - sine b", 200, 100).isValid() && ! art.getImage ("beta - sine b").isValid();
+    check (allInvalid && afterFirst == before + 1 && art.decodeCount() == afterFirst && art.hasFailed ("beta - sine b"),
+           "an undecodable file is read once, then never again (not at every paint)",
+           juce::String (art.decodeCount() - before) + " decode attempts, " + juce::String (afterFallback) + " before");
+
+    // The lookups skip it: the category's image is shown instead of the vector banner.
+    Illustrations art2 ({ { "Category - Beta.png", catB.getData(), catB.getSize() } }, folder);
+    Illustrations::Subject s;
+    s.categoryFolder = "Beta"; s.instrumentName = "Sine B";
+    const auto found = art2.find (s);
+    const auto resolved = art2.resolve (s);
+    check (found == "beta - sine b" && resolved == "category - beta" && art2.find (s) == "category - beta"
+           && near (art2.getCover (resolved, 20, 10).getPixelAt (5, 5), blue),
+           "resolve: an instrument image that cannot be decoded gives the category's image", found + " -> " + resolved);
+    const int d = art2.decodeCount();
+    check (art2.resolve (s) == "category - beta" && art2.resolveCategory ("Beta") == "category - beta" && art2.decodeCount() == d,
+           "resolving again decodes nothing (failures and successes remembered)");
+
+    // A fixed file (folder changed): tried again.
+    folder.getChildFile ("Beta - Sine B.png").replaceWithData (png.getData(), png.getSize());
+    folder.getChildFile ("Beta - Sine B.png").setLastModificationTime (juce::Time::getCurrentTime() + juce::RelativeTime::seconds (5));
+    check (art2.rescanIfChanged() && art2.resolve (s) == "beta - sine b" && ! art2.hasFailed ("beta - sine b"),
+           "the file replaced by a good one: used after the rescan");
+    folder.deleteRecursively();
+}
+
+//==============================================================================
+// Caches sized to what is on screen: the banner and every category thumbnail rebuilt together at a new size.
+void testCacheSizes()
+{
+    section ("Illustrations: cache sizes");
+    std::vector<juce::MemoryBlock> data;
+    std::vector<Illustrations::EmbeddedImage> list;
+    const juce::Colour colours[] = { red, green, blue, yellow, juce::Colour (0xff808080), juce::Colour (0xff20c0c0), juce::Colour (0xffc020c0) };
+    const int numCategories = 6;
+    data.reserve ((size_t) numCategories + 1);
+    for (int i = 0; i < numCategories; ++i)
+        data.push_back (encode (colours[i], colours[i], 320, 200));
+    data.push_back (encode (colours[6], colours[6], 320, 200));
+    for (int i = 0; i < numCategories; ++i)
+        list.push_back ({ "Category - Cat " + juce::String (i) + ".png", data[(size_t) i].getData(), data[(size_t) i].getSize() });
+    list.push_back ({ "Cat 0 - Banner.png", data.back().getData(), data.back().getSize() });
+    Illustrations art (list, {});
+    check (art.decodedCapacity() >= (size_t) numCategories + 1, "decoded images kept: every category image plus the banner",
+           juce::String ((int) art.decodedCapacity()));
+
+    // Banner, then every thumbnail, at three successive sizes (a resize): each image decoded once only.
+    for (int step = 0; step < 3; ++step)
+    {
+        art.getCover ("cat 0 - banner", 300 + step * 40, 80 + step * 10);
+        for (int i = 0; i < numCategories; ++i)
+            art.getCover ("category - cat " + juce::String (i), 46 + step * 4, 22 + step * 2, 0.5f, 0.45f, 1.4f);
+    }
+    check (art.decodeCount() == numCategories + 1, "new sizes for the banner and every thumbnail: no image decoded again",
+           juce::String (art.decodeCount()) + " decodes for " + juce::String (numCategories + 1) + " images");
+
+    // Scaled versions: least recently used out first, the one in use survives, memory bounded.
+    for (int w = 100; w < 100 + 80 * 4; w += 4)
+    {
+        art.getCover ("cat 0 - banner", 400, 100);                     // the current size, used at every step
+        art.getCover ("category - cat 1", w, w / 2);                   // the sizes a drag-resize passes through
+    }
+    check (art.hasCover ("cat 0 - banner", 400, 100) && art.coverBytes() <= Illustrations::maxCoverBytes && art.coverCount() <= 48,
+           "scaled versions: the one in use kept while older sizes are dropped, memory bounded",
+           juce::String ((int) art.coverCount()) + " kept, " + juce::File::descriptionOfSizeInBytes ((juce::int64) art.coverBytes()));
+    const int scalesBefore = art.scaleCount();
+    art.getCover ("cat 0 - banner", 400, 100);
+    check (art.scaleCount() == scalesBefore, "the cover in use is still a cache hit");
+
+    // A very tall user image is reduced at decode on both sides, not only its width.
+    const auto tall = encode (red, red, 200, 2400);
+    Illustrations tallArt ({ { "Category - Tall.png", tall.getData(), tall.getSize() } }, {});
+    const auto t = tallArt.getImage ("category - tall");
+    check (t.isValid() && t.getHeight() <= Illustrations::maxDecodedSide && t.getWidth() <= Illustrations::maxDecodedSide && t.getWidth() >= 120,
+           "a tall image is reduced at decode (height limited too, proportions kept)", juce::String (t.getWidth()) + " x " + juce::String (t.getHeight()));
+}
+
 //==============================================================================
 void testEmbedded (const juce::File& libraryRoot)
 {
@@ -337,6 +454,24 @@ void testEditor()
             check (browser.headerIllustration (catA) == keyA && browser.headerIllustration (catB).isEmpty(),
                    "browser: category header thumbnail when the category has an image");
 
+            // A new window size: the banner and the thumbnails are scaled at once (resized), paint only draws them.
+            {
+                juce::SharedResourcePointer<Illustrations> shared;
+                for (const double sz : { 1.2, 0.7 })
+                {
+                    se->setSize (juce::roundToInt (SwellKeysEditor::designWidth * sz), juce::roundToInt (SwellKeysEditor::designHeight * sz));
+                    const int scales = shared->scaleCount(), decodes = shared->decodeCount();
+                    auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+                    const auto b = se->getBannerArea();
+                    const auto px = img.getPixelAt (juce::roundToInt ((b.getRight() - b.getWidth() / 5) * sz), juce::roundToInt (b.getCentreY() * sz));
+                    check (shared->scaleCount() == scales && shared->decodeCount() == decodes && px.getRed() > 90,
+                           "window resized to " + juce::String (sz, 1) + "x: banner and thumbnails ready before paint (nothing scaled or decoded in paint)",
+                           juce::String (shared->scaleCount() - scales) + " scaled and " + juce::String (shared->decodeCount() - decodes)
+                               + " decoded in paint, " + describe (px));
+                }
+                se->setSize (SwellKeysEditor::designWidth, SwellKeysEditor::designHeight);
+            }
+
             // Layout: the taller banner leaves the effect modules whole and nothing overlaps in them.
             const auto fx = se->getEffectsArea();
             bool inside = banner.getHeight() > 118 && fx.getY() > banner.getBottom() && fx.getHeight() >= 280;
@@ -358,6 +493,25 @@ void testEditor()
             const bool appeared = waitUntil ([&] { return browser.headerIllustration (catB).isNotEmpty(); }, 5000);
             const auto keyC2 = show (catB + "/Sine C");
             check (appeared && keyC2 == Illustrations::normalise ("Category - " + catB), "an image added to the user folder appears in the open editor", keyC2);
+
+            // An instrument image that cannot be decoded (truncated): the category's image stays, and painting does
+            // not read the file again.
+            {
+                juce::SharedResourcePointer<Illustrations> shared;
+                const auto good = encode (yellow, yellow, 96, 64);
+                const auto broken = artFolder.getChildFile (catB + " - Sine C.png");
+                broken.replaceWithData (good.getData(), 48);
+                juce::File (artFolder).setLastModificationTime (juce::Time::getCurrentTime());
+                const int gen = shared->generation();
+                waitUntil ([&] { return shared->generation() != gen && shared->hasFailed (Illustrations::normalise (catB + " - Sine C")); }, 5000);
+                waitUntil ([&] { return ! se->isBannerFading(); }, 2000);
+                const int decodes = shared->decodeCount();
+                for (int i = 0; i < 5; ++i) ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+                se->refreshNow();
+                check (se->getBannerIllustration() == keyC2 && shared->decodeCount() == decodes,
+                       "an undecodable instrument image: the category's image in the banner, the file not read again at each paint",
+                       se->getBannerIllustration() + ", " + juce::String (shared->decodeCount() - decodes) + " decodes in paint");
+            }
             p.editorBeingDeleted (ed.get());
         }
         ed.reset();
@@ -375,6 +529,8 @@ void runIllustrationTests (const juce::File& libraryRoot, bool quick)
     juce::ignoreUnused (quick);
     testNormaliseAndIndex();
     testUserFolder();
+    testUndecodable();
+    testCacheSizes();
     testEmbedded (libraryRoot);
     testEditor();
 }

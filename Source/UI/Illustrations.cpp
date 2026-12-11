@@ -5,9 +5,8 @@ namespace swellkeys::ui
 {
 namespace
 {
-constexpr int kMaxDecodedWidth = 1600;   // user images larger than this are reduced once, at decode
-constexpr size_t kMaxDecoded = 4;        // decoded images kept (the scaled versions are what paint uses)
-constexpr size_t kMaxCovers = 48;        // scaled versions kept (sizes x images); cleared when exceeded
+constexpr size_t kExtraDecoded = 4;      // decoded images kept beyond the category images (banner, recent ones)
+constexpr size_t kMaxCovers = 48;        // scaled versions kept (sizes x images), least recently used dropped first
 
 juce::SpinLock overrideLock;
 juce::File& userFolderOverride()
@@ -20,6 +19,13 @@ bool isImageFile (const juce::File& f)
 {
     return ! f.isHidden() && ! f.getFileName().startsWithChar ('.')
            && (f.hasFileExtension ("jpg") || f.hasFileExtension ("jpeg") || f.hasFileExtension ("png"));
+}
+
+// The file starts like an image JUCE can decode (its first bytes only: a renamed HEIC / WebP / text file is not).
+bool looksDecodable (const juce::File& f)
+{
+    juce::FileInputStream in (f);
+    return in.openedOk() && juce::ImageFileFormat::findImageFormatForStream (in) != nullptr;
 }
 
 // Latin letters with accents -> the plain lower case letter.
@@ -165,13 +171,17 @@ void Illustrations::buildIndex()
             e.file = f;
             e.modTime = f.getLastModificationTime().toMilliseconds();
             e.fileSize = f.getSize();
-            signature << e.fileName << '|' << e.fileSize << '|' << e.modTime << '\n';
+            signature << e.fileName << '|' << e.fileSize << '|' << e.modTime << '\n';   // listed either way: no rescan loop
+            if (! looksDecodable (f)) continue;   // not a JPEG / PNG inside: the embedded or category image stays in use
             add (std::move (e));
         }
     }
 
     userSignature = signature;
     index = std::move (fresh);
+    size_t categories = 0;
+    for (auto& e : index) if (e.isCategory) ++categories;
+    maxDecoded = categories + kExtraDecoded;
     clearCaches();
     ++indexGeneration;
 }
@@ -198,6 +208,9 @@ void Illustrations::clearCaches()
 {
     decoded.clear();
     covers.clear();
+    coverTotalBytes = 0;
+    failed.clear();
+    verified.clear();
 }
 
 const Illustrations::Entry* Illustrations::entry (const juce::String& key) const
@@ -209,7 +222,7 @@ const Illustrations::Entry* Illustrations::entry (const juce::String& key) const
 juce::String Illustrations::lookup (const juce::String& name) const
 {
     const auto key = normalise (name);
-    return key.isNotEmpty() && entry (key) != nullptr ? key : juce::String();
+    return key.isNotEmpty() && entry (key) != nullptr && failed.count (key) == 0 ? key : juce::String();
 }
 
 juce::String Illustrations::findCategory (const juce::String& categoryFolder, const juce::String& categoryDisplay) const
@@ -239,6 +252,33 @@ juce::String Illustrations::find (const Subject& s) const
     return findCategory (s.categoryFolder, s.categoryDisplay);
 }
 
+bool Illustrations::usable (const juce::String& key)
+{
+    if (failed.count (key) > 0 || entry (key) == nullptr) return false;
+    return verified.count (key) > 0 || getImage (key).isValid();
+}
+
+juce::String Illustrations::resolve (const Subject& s)
+{
+    // Each failed candidate is excluded from the next find(): at most one pass per indexed image.
+    for (size_t attempt = 0; attempt <= index.size(); ++attempt)
+    {
+        const auto k = find (s);
+        if (k.isEmpty() || usable (k)) return k;
+    }
+    return {};
+}
+
+juce::String Illustrations::resolveCategory (const juce::String& categoryFolder, const juce::String& categoryDisplay)
+{
+    for (size_t attempt = 0; attempt <= index.size(); ++attempt)
+    {
+        const auto k = findCategory (categoryFolder, categoryDisplay);
+        if (k.isEmpty() || usable (k)) return k;
+    }
+    return {};
+}
+
 juce::Image Illustrations::getImage (const juce::String& key)
 {
     for (size_t i = 0; i < decoded.size(); ++i)
@@ -249,19 +289,43 @@ juce::Image Illustrations::getImage (const juce::String& key)
             return img;
         }
 
-    const auto* e = entry (key);
+    if (failed.count (key) > 0) return {};   // known not to decode: nothing read again (paint asks 30 times a second)
+    auto* e = [this, &key]() -> Entry* { for (auto& x : index) if (x.key == key) return &x; return nullptr; }();
     if (e == nullptr) return {};
     ++decodes;
     juce::Image img = e->fromUserFolder ? juce::ImageFileFormat::loadFrom (e->file)
                                         : juce::ImageFileFormat::loadFrom (e->data, e->size);
-    if (img.isValid() && img.getWidth() > kMaxDecodedWidth)
-        img = img.rescaled (kMaxDecodedWidth, juce::jmax (1, juce::roundToInt ((double) img.getHeight() * kMaxDecodedWidth / img.getWidth())),
-                            juce::Graphics::highResamplingQuality);
-    if (img.isValid())
+    if (! img.isValid() && e->fromUserFolder)
     {
-        decoded.emplace_back (key, img);
-        if (decoded.size() > kMaxDecoded) decoded.erase (decoded.begin());
+        // A user file that replaced an embedded image but cannot be decoded: the embedded one comes back.
+        for (auto& emb : embedded)
+            if (normalise (emb.fileName.upToLastOccurrenceOf (".", false, false)) == key)
+            {
+                e->fromUserFolder = false;
+                e->file = juce::File();
+                e->fileName = emb.fileName;
+                e->data = emb.data;
+                e->size = emb.size;
+                e->modTime = e->fileSize = 0;
+                ++decodes;
+                img = juce::ImageFileFormat::loadFrom (e->data, e->size);
+                break;
+            }
     }
+    if (! img.isValid())
+    {
+        failed.insert (key);
+        return {};
+    }
+    if (img.getWidth() > maxDecodedSide || img.getHeight() > maxDecodedSide)
+    {
+        const double k = juce::jmin ((double) maxDecodedSide / img.getWidth(), (double) maxDecodedSide / img.getHeight());
+        img = img.rescaled (juce::jmax (1, juce::roundToInt (img.getWidth() * k)), juce::jmax (1, juce::roundToInt (img.getHeight() * k)),
+                            juce::Graphics::highResamplingQuality);
+    }
+    verified.insert (key);
+    decoded.emplace_back (key, img);
+    while (decoded.size() > maxDecoded) decoded.erase (decoded.begin());
     return img;
 }
 
@@ -279,7 +343,11 @@ juce::Image Illustrations::getCover (const juce::String& key, int w, int h, floa
 {
     if (key.isEmpty() || w <= 0 || h <= 0) return {};
     const auto ck = coverKey (key, w, h, fx, fy, zoom);
-    if (auto it = covers.find (ck); it != covers.end()) return it->second;
+    if (auto it = covers.find (ck); it != covers.end())
+    {
+        it->second.lastUse = ++coverClock;
+        return it->second.image;
+    }
 
     auto src = getImage (key);
     if (! src.isValid()) return {};
@@ -314,8 +382,18 @@ juce::Image Illustrations::getCover (const juce::String& key, int w, int h, floa
         img = img.rescaled (w, h, juce::Graphics::highResamplingQuality);
     ++scales;
 
-    if (covers.size() >= kMaxCovers) covers.clear();
-    covers[ck] = img;
+    // Least recently used out first (the sizes passed through during a resize), never the whole cache at once.
+    const size_t bytes = (size_t) img.getWidth() * (size_t) img.getHeight() * 4;
+    while (! covers.empty() && (covers.size() >= kMaxCovers || coverTotalBytes + bytes > maxCoverBytes))
+    {
+        auto oldest = covers.begin();
+        for (auto it = covers.begin(); it != covers.end(); ++it)
+            if (it->second.lastUse < oldest->second.lastUse) oldest = it;
+        coverTotalBytes -= oldest->second.bytes;
+        covers.erase (oldest);
+    }
+    covers[ck] = { img, ++coverClock, bytes };
+    coverTotalBytes += bytes;
     return img;
 }
 }

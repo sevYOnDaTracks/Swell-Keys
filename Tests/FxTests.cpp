@@ -1420,6 +1420,41 @@ void testLightDefaults (const juce::File& libraryRoot, bool quick)
             check (param (q, params::id::revOn) >= 0.5f && param (q, params::id::dlyOn) >= 0.5f, "clicking the preset again gives the light effects");
         }
         {
+            // The same old project, opened and saved again by a build that had the effects with other defaults: the
+            // effect parameters are in the state (off, other settings), the preset snapshot still has none of them.
+            const std::vector<std::pair<const char*, float>> stored { { params::id::revOn, 0.0f }, { params::id::dlyOn, 0.0f },
+                                                                       { params::id::revMix, 25.0f }, { params::id::revLength, 2.2f },
+                                                                       { params::id::revHQ, 0.0f }, { params::id::dlyFeedback, 30.0f },
+                                                                       { params::id::dlyMix, 20.0f } };
+            auto xml = juce::AudioProcessor::getXmlFromBinary (plain.getData(), (int) plain.getSize());
+            auto snap = juce::JSON::parse (xml->getStringAttribute ("presetSnapshot"));
+            if (auto* o = snap.getDynamicObject())
+                for (auto* fxId : params::effectIds) o->removeProperty (fxId);
+            xml->setAttribute ("presetSnapshot", juce::JSON::toString (snap, true));
+            bool allThere = true;
+            for (auto& [fxId, v] : stored)
+            {
+                auto* e = xml->getChildByAttribute ("id", fxId);
+                allThere &= e != nullptr;
+                if (e != nullptr) e->setAttribute ("value", (double) v);
+            }
+            juce::MemoryBlock resaved;
+            juce::AudioProcessor::copyXmlToBinary (*xml, resaved);
+            SwellKeysProcessor q;
+            q.loadPreset ("inst:" + id, false);
+            q.setStateInformation (resaved.getData(), (int) resaved.getSize());
+            auto asStored = [&]
+            {
+                bool same = true;
+                for (auto& [fxId, v] : stored) same &= std::abs (param (q, fxId) - v) < 1e-3f;
+                return same;
+            };
+            check (allThere && asStored() && ! q.isPresetModified(),
+                   "project re-saved by an earlier effects build (effect values stored, none in the snapshot): its values, not edited", fxSummary (q));
+            q.resetPreset();
+            check (asStored() && ! q.isPresetModified(), "its Reset Preset changes no effect setting and keeps them off", fxSummary (q));
+        }
+        {
             p.loadPreset ("inst:" + id2, false);
             juce::MemoryBlock st;
             p.getStateInformation (st);

@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_graphics/juce_graphics.h>
 #include <map>
+#include <set>
 #include <vector>
 
 namespace swellkeys::ui
@@ -15,7 +16,9 @@ namespace swellkeys::ui
 // replaces embedded ones, without a rebuild; it is re-listed when its contents change (rescanIfChanged).
 //
 // Decoding is lazy (first use), decoded images and their scaled / cropped versions are cached, so paint() only draws
-// a ready image. Message thread only (one instance per process through juce::SharedResourcePointer, or a private
+// a ready image. A user file whose content is not a JPEG / PNG (a renamed HEIC or WebP...) is left out of the index;
+// one that fails to decode later (truncated, corrupt) is remembered: never read again until the folder changes, the
+// embedded image of the same name (if any) is used in its place, and the lookups skip it. Message thread only (one instance per process through juce::SharedResourcePointer, or a private
 // instance in the tests).
 class Illustrations
 {
@@ -68,6 +71,11 @@ public:
     const Entry* entry (const juce::String& key) const;
     juce::String find (const Subject&) const;                         // key of the image to show, "" = none
     juce::String findCategory (const juce::String& categoryFolder, const juce::String& categoryDisplay = {}) const;
+    // As find / findCategory, but the key returned is known to decode: a candidate seen for the first time is decoded
+    // (it is about to be drawn), one that fails is skipped and the next one in the priority order is taken.
+    juce::String resolve (const Subject&);
+    juce::String resolveCategory (const juce::String& categoryFolder, const juce::String& categoryDisplay = {});
+    bool hasFailed (const juce::String& key) const { return failed.count (key) > 0; }
 
     // Decoded image (invalid when the key is unknown or the file cannot be decoded).
     juce::Image getImage (const juce::String& key);
@@ -78,12 +86,18 @@ public:
 
     int decodeCount() const noexcept { return decodes; }    // tests: images decoded since construction
     int scaleCount() const noexcept { return scales; }      // tests: scaled versions made since construction
+    size_t decodedCapacity() const noexcept { return maxDecoded; }   // tests: decoded images kept
+    size_t coverBytes() const noexcept { return coverTotalBytes; }   // tests: memory held by the scaled versions
+    size_t coverCount() const noexcept { return covers.size(); }
+    static constexpr int maxDecodedSide = 1600;              // larger images are reduced once, at decode (both sides)
+    static constexpr size_t maxCoverBytes = 64u << 20;       // scaled versions kept, least recently used dropped first
 
 private:
     void buildIndex();
     void clearCaches();
     static juce::String coverKey (const juce::String& key, int w, int h, float fx, float fy, float zoom);
     juce::String lookup (const juce::String& name) const;
+    bool usable (const juce::String& key);   // decodes the key once if it never was; false when it cannot be decoded
 
     std::vector<EmbeddedImage> embedded;
     juce::File userFolder;
@@ -91,9 +105,15 @@ private:
     juce::String userSignature;     // file names, sizes and dates of the user folder at the last scan
     int indexGeneration = 0, decodes = 0, scales = 0;
 
-    // Decoded images: a few at most (they are only needed to make scaled versions).
+    // Decoded images, least recently used first: as many as the category images plus a few (the browser's thumbnails
+    // and the banner are rebuilt together at each new size: a smaller cache would decode every one of them again).
     std::vector<std::pair<juce::String, juce::Image>> decoded;
-    std::map<juce::String, juce::Image> covers;
+    size_t maxDecoded = 4;
+    std::set<juce::String> failed, verified;   // keys that could not / could be decoded since the index was built
+    struct Cover { juce::Image image; juce::uint64 lastUse = 0; size_t bytes = 0; };
+    std::map<juce::String, Cover> covers;
+    size_t coverTotalBytes = 0;
+    juce::uint64 coverClock = 0;
 
     JUCE_DECLARE_NON_COPYABLE (Illustrations)
 };

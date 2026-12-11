@@ -20,6 +20,8 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    void parentHierarchyChanged() override;
+    void visibilityChanged() override;
 
     static constexpr int designWidth = 1440, designHeight = 810;
 
@@ -58,6 +60,7 @@ private:
     void refreshPresetInfo();
     void refreshArt();                       // picks the banner's image for the current preset / instrument
     void prepareArt();                       // makes its scaled version for the current size (paint only draws)
+    void prepareArtIfScaleChanged();         // the same, when the window or display scale differs from the last one
     juce::Rectangle<float> artArea() const;  // where the image sits in the banner
     float pixelScale() const;                // design units -> physical pixels (window scale x display scale)
     void paintStage (juce::Graphics&);
@@ -105,5 +108,6 @@ private:
     juce::Image fadeFrom;                    // previous banner image, faded out after a change
     juce::uint32 fadeStart = 0;
     int artCheckCounter = 0, artGeneration = 0;
+    float preparedScale = 0.0f;              // pixel scale of the last prepareArt
     juce::ComponentBoundsConstrainer constrainer;
 };

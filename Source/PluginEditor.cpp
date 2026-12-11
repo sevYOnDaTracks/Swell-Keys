@@ -142,6 +142,7 @@ void SwellKeysEditor::resized()
     const float scale = (float) getWidth() / (float) designWidth;
     content.setBounds (0, 0, designWidth, designHeight);
     content.setTransform (juce::AffineTransform::scale (scale));
+    prepareArt();   // the content keeps its design size (its own resized() does not run): the new pixel size is made here
     auto s = paths::loadSettings();
     if (auto* o = s.getDynamicObject())
         if (std::abs ((double) o->getProperty ("uiScale") - (double) scale) > 0.01)
@@ -354,7 +355,7 @@ void SwellKeysEditor::refreshArt()
         subject.presetIllustration = info->illustration;
         if (subject.categoryFolder.isEmpty()) { subject.categoryFolder = info->categoryFolder; subject.categoryDisplay = info->categoryDisplay; }
     }
-    const auto key = art->find (subject);
+    const auto key = art->resolve (subject);   // a candidate that cannot be decoded is skipped (category image, else none)
     if (key == artKey) return;
 
     // Crossfade from the image shown until now (already scaled: taken from the cache, nothing decoded here).
@@ -374,20 +375,37 @@ void SwellKeysEditor::refreshArt()
 
 void SwellKeysEditor::prepareArt()
 {
+    const float sc = pixelScale();
+    preparedScale = sc;
+    browser.prepareThumbnails();
     if (artKey.isEmpty() || stageArea.isEmpty()) return;
     const auto a = artArea();
-    const float sc = pixelScale();
     art->getCover (artKey, juce::roundToInt (a.getWidth() * sc), juce::roundToInt (a.getHeight() * sc), kArtFocusX, kArtFocusY);
 }
 
+void SwellKeysEditor::prepareArtIfScaleChanged()
+{
+    if (std::abs (pixelScale() - preparedScale) > 1.0e-4f) prepareArt();
+}
+
+void SwellKeysEditor::parentHierarchyChanged()
+{
+    // Added to the host's window: the display scale is only known once it is on screen.
+    juce::Component::SafePointer<SwellKeysEditor> safe (this);
+    juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->prepareArtIfScaleChanged(); });
+}
+
+void SwellKeysEditor::visibilityChanged() { prepareArtIfScaleChanged(); }
+
 void SwellKeysEditor::paintStage (juce::Graphics& g)
 {
+    if (! g.clipRegionIntersects (stageArea)) return;   // a repaint of another area (the status bar, 30 times a second)
     const auto st = stageArea.toFloat();
     const auto err = proc.getLoadError();
     const float physical = g.getInternalContext().getPhysicalPixelScaleFactor();
     const auto aa = artArea();
     juce::Image image;
-    if (artKey.isNotEmpty())   // normally a cache hit (prepareArt); made once here if the window moved to another display
+    if (artKey.isNotEmpty())   // a cache hit (prepareArt at every size / display scale change): only drawn here
         image = art->getCover (artKey, juce::roundToInt (aa.getWidth() * physical), juce::roundToInt (aa.getHeight() * physical), kArtFocusX, kArtFocusY);
 
     if (! image.isValid())
@@ -671,6 +689,7 @@ void SwellKeysEditor::timerCallback()
     const float dt = lastTick == 0 ? 0.033f : (float) (now - lastTick) * 0.001f;
     lastTick = now;
     meter.push (proc.takePeak (0), proc.takePeak (1), dt);
+    prepareArtIfScaleChanged();   // moved to a display with another scale: scaled versions made here, not in paint
 
     if (proc.getSelectedInstrumentId() != shownId) refreshInstrumentInfo();
     if (proc.getCurrentPresetKey() != shownPresetKey || proc.getCurrentPresetName() != presetName || proc.isPresetModified() != presetModified)

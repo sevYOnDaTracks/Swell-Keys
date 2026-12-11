@@ -49,9 +49,13 @@ public:
     // Illustration key drawn as the thumbnail of a category header ("" = none / not a header). Tests.
     juce::String headerIllustration (const juce::String& categoryDisplay) const;
     void collapseAllGroups (bool collapse);           // grouped view: every category folded / unfolded
+    // Makes the category thumbnails at the current pixel size (the editor calls it when its scale or display changes),
+    // so painting the list only draws them.
+    void prepareThumbnails();
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    void parentHierarchyChanged() override;
 
 private:
     struct Entry
