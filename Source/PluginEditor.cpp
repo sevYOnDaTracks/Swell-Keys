@@ -226,7 +226,7 @@ void SwellKeysEditor::paintWordmark (juce::Graphics& g, float x)
     const float advance = drawOnBaseline (g, "Swell ", displayFont (nameSize).withExtraKerningFactor (nameTracking), x - 1.0f, nameBaseline);
     drawOnBaseline (g, "Keys", displayFont (nameSize, true).withExtraKerningFactor (nameTracking), x - 1.0f + advance, nameBaseline);
     g.setColour (colours::champagne);
-    drawOnBaseline (g, "PREMIUM KEYBOARD COLLECTION", uiFont (10.5f, true).withExtraKerningFactor (0.16f), x, taglineBaseline);
+    drawOnBaseline (g, "PREMIUM KEYBOARD COLLECTION", uiFont (10.5f, true).withExtraKerningFactor (0.12f), x, taglineBaseline);
 }
 
 void SwellKeysEditor::paintContent (juce::Graphics& g)

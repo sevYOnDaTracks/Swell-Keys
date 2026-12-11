@@ -168,7 +168,10 @@ void SwellKeysLook::drawButtonText (juce::Graphics& g, juce::TextButton& b, bool
 {
     using namespace colours;
     g.setColour (! b.isEnabled() ? textDim.withAlpha (0.6f) : b.getToggleState() ? glow : (over ? text : text.withAlpha (0.85f)));
-    drawSpacedText (g, b.getButtonText(), b.getLocalBounds().toFloat(), getTextButtonFont (b, b.getHeight()), 0.08f, juce::Justification::centred);
+    // Tracking only on all-caps labels (SYNC, HQ, LIN, EXP); spaced sentence case ("Rescan Library") looks cheap.
+    const auto label = b.getButtonText();
+    const float tracking = label == label.toUpperCase() ? 0.08f : 0.0f;
+    drawSpacedText (g, label, b.getLocalBounds().toFloat(), getTextButtonFont (b, b.getHeight()), tracking, juce::Justification::centred);
 }
 
 void SwellKeysLook::drawComboBox (juce::Graphics& g, int w, int h, bool, int, int, int, int, juce::ComboBox& box)

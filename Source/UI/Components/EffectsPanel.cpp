@@ -188,9 +188,9 @@ void EffectsPanel::paint (juce::Graphics& g)
         }
         const float tx = r.getX() + 12.0f + 2.0f + 30.0f + 12.0f;
         g.setColour (on ? colours::text : colours::textDim);
-        drawSpacedText (g, title, { tx, r.getY() + 9.0f, 140.0f, 22.0f }, uiFont (15.5f, true), 0.2f, juce::Justification::centredLeft);
+        drawSpacedText (g, title, { tx, r.getY() + 9.0f, 140.0f, 22.0f }, uiFont (14.5f, true), 0.12f, juce::Justification::centredLeft);
         g.setColour (on ? colours::champagne : colours::textDim.withAlpha (0.7f));
-        drawSpacedText (g, on ? order : juce::String ("OFF"), { tx, r.getY() + 29.0f, 140.0f, 14.0f }, uiFont (9.5f, true), 0.18f, juce::Justification::centredLeft);
+        drawSpacedText (g, on ? order : juce::String ("OFF"), { tx, r.getY() + 29.0f, 140.0f, 14.0f }, uiFont (9.5f, true), 0.14f, juce::Justification::centredLeft);
         g.setColour (colours::border.withAlpha (0.55f));
         g.drawHorizontalLine (card.getY() + 52, r.getX() + 14.0f, r.getRight() - 14.0f);
     };
