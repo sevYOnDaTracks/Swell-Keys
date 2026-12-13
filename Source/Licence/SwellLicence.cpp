@@ -331,6 +331,24 @@ LicencePanel::LicencePanel (Style s) : style (s)
     setVisible (! licence->isUnlocked());
     if (licence->isTrialExpired()) keyField.setText (licence->info().key, false);
     startTimer (30000);
+    if (isVisible())
+    {
+        juce::Component::SafePointer<LicencePanel> safe (this);
+        juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->tryAutoActivation(); });
+    }
+}
+
+// L'app Swell Audio écrit la clé achetée dans Licences/<produit>.key : on active tout seul avec, une seule fois.
+// Réussite : le panneau disparaît comme après une activation manuelle. Échec : clé pré-remplie et message d'erreur.
+void LicencePanel::tryAutoActivation()
+{
+    if (autoActivationTried || licence->isBusy()) return;
+    if (licence->isUnlocked() && ! licence->isTrialExpired()) return;
+    autoActivationTried = true;
+    const auto key = Licence::licenceFile().getSiblingFile (juce::String (licence_config::product) + ".key").loadFileAsString().trim();
+    if (key.isEmpty()) return;
+    keyField.setText (key, false);
+    submit();
 }
 
 LicencePanel::~LicencePanel()
@@ -425,7 +443,7 @@ void LicencePanel::changeListenerCallback (juce::ChangeBroadcaster*)
         keyField.setText (licence->isTrialExpired() ? licence->info().key : juce::String(), false);
     }
     if (show != isVisible()) setVisible (show);
-    if (show) { toFront (false); repaint(); }
+    if (show) { toFront (false); repaint(); tryAutoActivation(); }
 }
 
 // ---------------------------------------------------------------- Garde (écran par-dessus n'importe quel éditeur)
