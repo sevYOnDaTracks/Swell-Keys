@@ -1,4 +1,5 @@
 #include "PresetManager.h"
+#include "SwellLang.h"
 #include <algorithm>
 #include <set>
 
@@ -517,7 +518,7 @@ bool PresetManager::load (const juce::String& key, PresetData& out, juce::String
     const auto* p = find (key);
     if (p == nullptr)
     {
-        err = "unknown preset: " + key;
+        err = swell::tr ("unknown preset: ", "preset inconnu : ", "preset desconocido: ") + key;
         return false;
     }
     if (p->source == PresetSource::user)
@@ -532,7 +533,7 @@ bool PresetManager::load (const juce::String& key, PresetData& out, juce::String
     const auto* e = model != nullptr ? model->find (p->instrumentId) : nullptr;
     if (e == nullptr)
     {
-        err = "instrument not found: " + p->instrumentId;
+        err = swell::tr ("instrument not found: ", "instrument introuvable : ", "instrumento no encontrado: ") + p->instrumentId;
         return false;
     }
     PresetData d;
@@ -595,10 +596,10 @@ juce::String PresetManager::saveNew (PresetData d)
 
     const auto file = uniqueUserFile (d.name, {});
     if (! presetio::write (file, d))
-        return fail ("could not write " + file.getFullPathName());
+        return fail (swell::tr ("could not write ", "impossible d'écrire ", "no se pudo escribir ") + file.getFullPathName());
     rescanUserPresets();
     const auto key = kUserPrefix + d.id;
-    return find (key) != nullptr ? key : fail ("the saved preset could not be read back: " + file.getFullPathName());
+    return find (key) != nullptr ? key : fail (swell::tr ("the saved preset could not be read back: ", "le preset enregistré n'a pas pu être relu : ", "no se pudo volver a leer el preset guardado: ") + file.getFullPathName());
 }
 
 juce::String PresetManager::storeUserPreset (const PresetInfo& info, PresetData d)
@@ -614,8 +615,8 @@ juce::String PresetManager::storeUserPreset (const PresetInfo& info, PresetData 
     }
     // A preset written by a newer version could lose what this version does not understand: Save As only.
     if (existing.formatVersion > PresetData::kFormatVersion)
-        return fail (oldFile.getFileName() + " was written by a newer version of Swell Keys (format "
-                     + juce::String (existing.formatVersion) + "): use Save As");
+        return fail (oldFile.getFileName() + swell::tr (" was written by a newer version of Swell Keys (format ", " a été écrit par une version plus récente de Swell Keys (format ", " fue escrito por una versión más reciente de Swell Keys (formato ")
+                     + juce::String (existing.formatVersion) + swell::tr ("): use Save As", ") : utilise Enregistrer sous", "): usa Guardar como"));
 
     // Keys are "user:" + the file's UUID. A file without one, or one sharing it with a copy, gets its own UUID now
     // (rewriting changes the file dates that decide which copy owns the shared key, so it must not stay shared).
@@ -643,7 +644,7 @@ juce::String PresetManager::storeUserPreset (const PresetInfo& info, PresetData 
     const bool sameFile = target == oldFile;   // case-insensitive on macOS / Windows
 
     if (! presetio::write (sameFile ? oldFile : target, d))
-        return fail ("could not write " + target.getFullPathName());
+        return fail (swell::tr ("could not write ", "impossible d'écrire ", "no se pudo escribir ") + target.getFullPathName());
 
     if (! sameFile)
         oldFile.deleteFile();
@@ -660,14 +661,14 @@ juce::String PresetManager::storeUserPreset (const PresetInfo& info, PresetData 
         if (p.key == oldKey) p.file = target;
     const auto newKey = kUserPrefix + id;
     rescanUserPresets();
-    return find (newKey) != nullptr ? newKey : fail ("the saved preset could not be read back: " + target.getFullPathName());
+    return find (newKey) != nullptr ? newKey : fail (swell::tr ("the saved preset could not be read back: ", "le preset enregistré n'a pas pu être relu : ", "no se pudo volver a leer el preset guardado: ") + target.getFullPathName());
 }
 
 juce::String PresetManager::overwrite (const juce::String& userKey, PresetData d)
 {
     error.clear();
     const auto* p = findUser (userKey);
-    if (p == nullptr) return fail ("not a user preset: " + userKey);
+    if (p == nullptr) return fail (swell::tr ("not a user preset: ", "ce n'est pas un preset utilisateur : ", "no es un preset de usuario: ") + userKey);
     const auto info = *p;   // rebuild() invalidates 'p'
     return storeUserPreset (info, std::move (d));
 }
@@ -677,8 +678,8 @@ bool PresetManager::rename (const juce::String& userKey, const juce::String& new
     if (newKey != nullptr) newKey->clear();
     error.clear();
     const auto* p = findUser (userKey);
-    if (p == nullptr) { fail ("not a user preset: " + userKey); return false; }
-    if (newName.trim().isEmpty()) { fail ("a preset name cannot be empty"); return false; }
+    if (p == nullptr) { fail (swell::tr ("not a user preset: ", "ce n'est pas un preset utilisateur : ", "no es un preset de usuario: ") + userKey); return false; }
+    if (newName.trim().isEmpty()) { fail (swell::tr ("a preset name cannot be empty", "le nom d'un preset ne peut pas être vide", "el nombre de un preset no puede estar vacío")); return false; }
     const auto info = *p;
     PresetData d;
     juce::String err;
@@ -693,12 +694,12 @@ bool PresetManager::remove (const juce::String& userKey)
 {
     error.clear();
     const auto* p = findUser (userKey);
-    if (p == nullptr) { fail ("not a user preset: " + userKey); return false; }
+    if (p == nullptr) { fail (swell::tr ("not a user preset: ", "ce n'est pas un preset utilisateur : ", "no es un preset de usuario: ") + userKey); return false; }
     const auto file = p->file;
     if (! (moveToTrash && file.moveToTrash()) && file.exists())
         file.deleteFile();   // no trash on this volume (or tests)
     if (file.exists())
-        { fail ("could not delete " + file.getFullPathName()); return false; }
+        { fail (swell::tr ("could not delete ", "impossible de supprimer ", "no se pudo eliminar ") + file.getFullPathName()); return false; }
     data.forgetKey (userKey);
     rescanUserPresets();
     return true;
@@ -736,8 +737,8 @@ juce::String PresetManager::importFile (const juce::File& source)
         ok = presetio::writeAtomically (target, text);
         key = kUserPrefix + d.id;
     }
-    if (! ok) return fail ("could not write " + target.getFullPathName());
+    if (! ok) return fail (swell::tr ("could not write ", "impossible d'écrire ", "no se pudo escribir ") + target.getFullPathName());
     rescanUserPresets();
-    return find (key) != nullptr ? key : fail ("the imported preset could not be read back: " + target.getFullPathName());
+    return find (key) != nullptr ? key : fail (swell::tr ("the imported preset could not be read back: ", "le preset importé n'a pas pu être relu : ", "no se pudo volver a leer el preset importado: ") + target.getFullPathName());
 }
 }

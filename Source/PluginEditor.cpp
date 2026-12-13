@@ -10,14 +10,14 @@ using namespace swellkeys::ui;
 //==============================================================================
 SwellKeysEditor::SwellKeysEditor (SwellKeysProcessor& p)
     : AudioProcessorEditor (&p), proc (p), presets (p.getPresets()),
-      volume (p.apvts, params::id::masterVolume, "Volume"),
-      attack (p.apvts, params::id::attack, "Attack"),
+      volume (p.apvts, params::id::masterVolume, swell::tr ("Volume", "Volume", "Volumen")),
+      attack (p.apvts, params::id::attack, swell::tr ("Attack", "Attaque", "Ataque")),
       decay (p.apvts, params::id::decay, "Decay"),
       sustain (p.apvts, params::id::sustain, "Sustain"),
       release (p.apvts, params::id::release, "Release"),
-      velocity (p.apvts, params::id::velocitySens, "Velocity"),
+      velocity (p.apvts, params::id::velocitySens, swell::tr ("Velocity", "Vélocité", "Velocidad")),
       transpose (p.apvts, params::id::transpose, "Transp."),
-      fine (p.apvts, params::id::fineTune, "Fine"),
+      fine (p.apvts, params::id::fineTune, swell::tr ("Fine", "Fin", "Fino")),
       bend (p.apvts, params::id::pitchBendRange, "Bend"),
       fxRack (p),
       browser (presets),
@@ -53,7 +53,7 @@ SwellKeysEditor::SwellKeysEditor (SwellKeysProcessor& p)
         if (presets.find (key) != nullptr) presets.setFavourite (key, ! presets.isFavourite (key));
         refreshPresetInfo();
     };
-    saveButton.setTooltip ("Save, Save As, Reset, tags and preset files");
+    saveButton.setTooltip (swell::tr ("Save, Save As, Reset, tags and preset files", "Enregistrer, Enregistrer sous, Réinitialiser, tags et fichiers de presets", "Guardar, Guardar como, Restablecer, etiquetas y archivos de presets"));
     saveButton.onClick = [this] { showSaveMenu(); };
     gearButton.setClickingTogglesState (false);
     gearButton.onClick = [this] { showLibraryPage (! libraryPage.isVisible()); };
@@ -66,9 +66,10 @@ SwellKeysEditor::SwellKeysEditor (SwellKeysProcessor& p)
     };
     libraryPage.onClose = [this] { showLibraryPage (false); };
 
-    polyphonyBox.addItemList ({ "32 voices", "64 voices", "128 voices", "256 voices" }, 1);
+    for (auto n : { "32", "64", "128", "256" })
+        polyphonyBox.addItem (juce::String (n) + " " + swell::tr ("voices", "voix", "voces"), polyphonyBox.getNumItems() + 1);
     polyAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (p.apvts, params::id::polyphony, polyphonyBox);
-    polyphonyBox.setTooltip ("Maximum number of simultaneous voices");
+    polyphonyBox.setTooltip (swell::tr ("Maximum number of simultaneous voices", "Nombre maximal de voix simultanées", "Número máximo de voces simultáneas"));
 
     for (auto* b : { &linButton, &expButton })
     {
@@ -81,8 +82,8 @@ SwellKeysEditor::SwellKeysEditor (SwellKeysProcessor& p)
             param->endChangeGesture();
         };
     }
-    linButton.setTooltip ("Linear envelope curves (electronic, organ-like)");
-    expButton.setTooltip ("Exponential envelope curves (natural decay of acoustic instruments)");
+    linButton.setTooltip (swell::tr ("Linear envelope curves (electronic, organ-like)", "Courbes d'enveloppe linéaires (électronique, style orgue)", "Curvas de envolvente lineales (electrónicas, tipo órgano)"));
+    expButton.setTooltip (swell::tr ("Exponential envelope curves (natural decay of acoustic instruments)", "Courbes d'enveloppe exponentielles (extinction naturelle des instruments acoustiques)", "Curvas de envolvente exponenciales (caída natural de los instrumentos acústicos)"));
 
     proc.getLibrary().addChangeListener (this);
     presets.addChangeListener (this);
@@ -238,7 +239,7 @@ void SwellKeysEditor::paintWordmark (juce::Graphics& g, float x)
     const float advance = drawOnBaseline (g, "Swell ", displayFont (nameSize).withExtraKerningFactor (nameTracking), x - 1.0f, nameBaseline);
     drawOnBaseline (g, "Keys", displayFont (nameSize, true).withExtraKerningFactor (nameTracking), x - 1.0f + advance, nameBaseline);
     g.setColour (colours::champagne);
-    drawOnBaseline (g, "PREMIUM KEYBOARD COLLECTION", uiFont (10.5f, true).withExtraKerningFactor (0.12f), x, taglineBaseline);
+    drawOnBaseline (g, swell::tr ("PREMIUM KEYBOARD COLLECTION", "COLLECTION DE CLAVIERS PREMIUM", "COLECCIÓN DE TECLADOS PREMIUM"), uiFont (10.5f, true).withExtraKerningFactor (0.12f), x, taglineBaseline);
 }
 
 void SwellKeysEditor::paintContent (juce::Graphics& g)
@@ -273,7 +274,7 @@ void SwellKeysEditor::paintContent (juce::Graphics& g)
     g.drawRoundedRectangle (presetArea.toFloat().reduced (0.5f), 9.0f, 1.0f);
     auto pa = presetArea.reduced (18, 0);
     const auto nameFont = uiFont (19.0f, true);
-    const auto shownName = presetName.isNotEmpty() ? presetName : juce::String ("No preset");
+    const auto shownName = presetName.isNotEmpty() ? presetName : swell::tr ("No preset", "Aucun preset", "Sin preset");
     const float nameW = juce::jmin ((float) pa.getWidth() - 30.0f, juce::GlyphArrangement::getStringWidth (nameFont, shownName));
     const auto nameBox = juce::Rectangle<float> (nameW, 26.0f).withCentre ({ (float) pa.getCentreX(), (float) presetArea.getY() + 19.0f });
     g.setColour (colours::text);
@@ -286,7 +287,7 @@ void SwellKeysEditor::paintContent (juce::Graphics& g)
     }
     g.setColour (colours::champagne);
     auto category = presetCategory.toUpperCase();
-    if (presetModified) category << "   " << juce::String (juce::CharPointer_UTF8 ("\xc2\xb7")) << "   EDITED";
+    if (presetModified) category << "   " << juce::String (juce::CharPointer_UTF8 ("\xc2\xb7")) << "   " << swell::tr ("EDITED", "MODIFIÉ", "EDITADO");
     drawSpacedText (g, category, pa.withTrimmedTop (32).withTrimmedBottom (4).toFloat(), uiFont (10.5f, true), 0.18f, juce::Justification::centred);
     if (proc.isLoading())
     {
@@ -306,8 +307,8 @@ void SwellKeysEditor::paintContent (juce::Graphics& g)
     g.setColour (colours::border.withAlpha (0.7f));
     g.drawRoundedRectangle (rp.reduced (0.5f), 12.0f, 1.0f);
     g.setColour (colours::champagne);
-    drawSpacedText (g, "AMP ENVELOPE", rp.withHeight (46.0f).withTrimmedLeft (22.0f), uiFont (12.5f, true), 0.2f, juce::Justification::centredLeft);
-    drawSpacedText (g, "PLAYING", { rp.getX() + 22.0f, (float) velocity.getY() - 44.0f, 200.0f, 30.0f }, uiFont (12.5f, true), 0.2f, juce::Justification::centredLeft);
+    drawSpacedText (g, swell::tr ("AMP ENVELOPE", "ENVELOPPE D'AMPLITUDE", "ENVOLVENTE DE AMPLITUD"), rp.withHeight (46.0f).withTrimmedLeft (22.0f), uiFont (12.5f, true), 0.2f, juce::Justification::centredLeft);
+    drawSpacedText (g, swell::tr ("PLAYING", "JEU", "INTERPRETACIÓN"), { rp.getX() + 22.0f, (float) velocity.getY() - 44.0f, 200.0f, 30.0f }, uiFont (12.5f, true), 0.2f, juce::Justification::centredLeft);
     g.setColour (colours::border.withAlpha (0.6f));
     g.drawHorizontalLine (velocity.getY() - 52, rp.getX() + 18.0f, rp.getRight() - 18.0f);
 
@@ -566,20 +567,21 @@ void SwellKeysEditor::refreshInstrumentInfo()
         instName = e->displayName;
         instCategory = e->categoryDisplay;
         juce::StringArray parts;
-        parts.add (juce::String ((int) e->samples.size()) + " samples");
-        if (e->lowestRoot <= e->highestRoot) parts.add ("sampled " + midiNoteName (e->lowestRoot) + " - " + midiNoteName (e->highestRoot));
+        parts.add (juce::String ((int) e->samples.size()) + " " + swell::tr ("samples", "samples", "samples"));
+        if (e->lowestRoot <= e->highestRoot) parts.add (swell::tr ("sampled ", "échantillonné ", "muestreado ") + midiNoteName (e->lowestRoot) + " - " + midiNoteName (e->highestRoot));
         if (! e->samples.empty()) parts.add (juce::String (e->samples.front().info.sampleRate / 1000.0, 1) + " kHz / " + juce::String (e->samples.front().info.bitsPerSample) + "-bit");
-        parts.add (juce::String (juce::jmax (1, e->velocityLayers.size())) + (e->velocityLayers.size() > 1 ? " velocity layers" : " velocity layer"));
+        parts.add (juce::String (juce::jmax (1, e->velocityLayers.size())) + (e->velocityLayers.size() > 1 ? swell::tr (" velocity layers", " couches de vélocité", " capas de velocidad") : swell::tr (" velocity layer", " couche de vélocité", " capa de velocidad")));
         instDetails = parts.joinIntoString ("  -  ");
         if (e->description.isNotEmpty()) instDetails << "\n" << e->description;
     }
     else if (shownId.isNotEmpty())
     {
         instName = shownId.fromLastOccurrenceOf ("/", false, false);
-        instDetails = proc.getLibrary().isScanning() ? "Scanning the library..." : "This instrument is not in the scanned libraries.";
+        instDetails = proc.getLibrary().isScanning() ? swell::tr ("Scanning the library...", "Analyse de la bibliothèque...", "Analizando la biblioteca...")
+                                                       : swell::tr ("This instrument is not in the scanned libraries.", "Cet instrument n'est pas dans les bibliothèques analysées.", "Este instrumento no está en las bibliotecas analizadas.");
     }
     else if (! proc.getLibrary().root().isDirectory())
-        instDetails = "Library not found. Open Library & Settings (gear button) and choose Relocate... or Import Library...";
+        instDetails = swell::tr ("Library not found. Open Library & Settings (gear button) and choose Relocate... or Import Library...", "Bibliothèque introuvable. Ouvre Bibliothèque et réglages (bouton engrenage) et choisis Déplacer... ou Importer une bibliothèque...", "Biblioteca no encontrada. Abre Biblioteca y ajustes (botón de engranaje) y elige Reubicar... o Importar biblioteca...");
     refreshArt();
 }
 
@@ -595,7 +597,8 @@ void SwellKeysEditor::refreshPresetInfo()
     const bool fav = info != nullptr && presets.isFavourite (shownPresetKey);
     favouriteButton.setEnabled (info != nullptr);
     favouriteButton.setToggleState (fav, juce::dontSendNotification);
-    favouriteButton.setTooltip (fav ? "Remove the preset from the favourites" : "Add the preset to the favourites");
+    favouriteButton.setTooltip (fav ? swell::tr ("Remove the preset from the favourites", "Retirer le preset des favoris", "Quitar el preset de favoritos")
+                                     : swell::tr ("Add the preset to the favourites", "Ajouter le preset aux favoris", "Añadir el preset a favoritos"));
     browser.setCurrentKey (shownPresetKey);
     refreshArt();   // a preset may name its own illustration
     content.repaint (headerArea);
@@ -604,7 +607,7 @@ void SwellKeysEditor::refreshPresetInfo()
 void SwellKeysEditor::loadPreset (const juce::String& key, bool addToRecents)
 {
     if (! proc.loadPreset (key, addToRecents))
-        showError ("Load Preset", proc.getPresetError());
+        showError (swell::tr ("Load Preset", "Charger le preset", "Cargar preset"), proc.getPresetError());
     refreshPresetInfo();
     refreshInstrumentInfo();
     content.repaint();
@@ -619,7 +622,7 @@ void SwellKeysEditor::stepPreset (int delta)
 
 void SwellKeysEditor::showError (const juce::String& title, const juce::String& message)
 {
-    dialogs::inform (*this, title, message.isNotEmpty() ? message : juce::String ("Something went wrong."));
+    dialogs::inform (*this, title, message.isNotEmpty() ? message : swell::tr ("Something went wrong.", "Une erreur s'est produite.", "Algo ha fallado."));
 }
 
 void SwellKeysEditor::showSaveMenu()
@@ -628,14 +631,14 @@ void SwellKeysEditor::showSaveMenu()
     const auto* info = presets.find (key);
     const bool isUser = info != nullptr && info->source == PresetSource::user;
     juce::PopupMenu menu;
-    menu.addItem (1, "Save", isUser);
-    menu.addItem (2, "Save As...", proc.getSelectedInstrumentId().isNotEmpty());
+    menu.addItem (1, swell::tr ("Save", "Enregistrer", "Guardar"), isUser);
+    menu.addItem (2, swell::tr ("Save As...", "Enregistrer sous...", "Guardar como..."), proc.getSelectedInstrumentId().isNotEmpty());
     menu.addSeparator();
-    menu.addItem (3, "Reset Preset", proc.isPresetModified());
-    menu.addItem (4, "Edit Tags...", info != nullptr);
+    menu.addItem (3, swell::tr ("Reset Preset", "Réinitialiser le preset", "Restablecer preset"), proc.isPresetModified());
+    menu.addItem (4, swell::tr ("Edit Tags...", "Modifier les tags...", "Editar etiquetas..."), info != nullptr);
     menu.addSeparator();
-    menu.addItem (5, "Import Preset File...");
-    menu.addItem (6, "Show User Presets Folder");
+    menu.addItem (5, swell::tr ("Import Preset File...", "Importer un fichier de preset...", "Importar archivo de preset..."));
+    menu.addItem (6, swell::tr ("Show User Presets Folder", "Afficher le dossier des presets utilisateur", "Mostrar la carpeta de presets de usuario"));
     juce::Component::SafePointer<SwellKeysEditor> safe (this);
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&saveButton), [safe] (int r)
     {
@@ -653,7 +656,7 @@ void SwellKeysEditor::showSaveMenu()
             const auto* currentInfo = ed->presets.find (current);
             const auto name = currentInfo != nullptr ? currentInfo->name : ed->proc.getCurrentPresetName();
             if (ed->proc.saveUserPreset (name, d.tags, false).isEmpty())
-                ed->showError ("Save Preset", ed->proc.getPresetError());
+                ed->showError (swell::tr ("Save Preset", "Enregistrer le preset", "Guardar preset"), ed->proc.getPresetError());
             ed->refreshPresetInfo();
         }
         else if (r == 2) ed->saveAs();
@@ -675,14 +678,16 @@ void SwellKeysEditor::saveAs()
     juce::String err;
     presets.load (proc.getCurrentPresetKey(), d, err);
     juce::Component::SafePointer<SwellKeysEditor> safe (this);
-    dialogs::askForText (*this, "Save Preset As", "A new user preset with the instrument and every setting.",
-                         { { "Name", proc.getCurrentPresetName() }, { "Tags (separated by commas)", d.tags.joinIntoString (", ") } }, "Save",
+    dialogs::askForText (*this, swell::tr ("Save Preset As", "Enregistrer le preset sous", "Guardar preset como"),
+                         swell::tr ("A new user preset with the instrument and every setting.", "Un nouveau preset utilisateur avec l'instrument et tous les réglages.", "Un nuevo preset de usuario con el instrumento y todos los ajustes."),
+                         { { swell::tr ("Name", "Nom", "Nombre"), proc.getCurrentPresetName() }, { swell::tr ("Tags (separated by commas)", "Tags (séparés par des virgules)", "Etiquetas (separadas por comas)"), d.tags.joinIntoString (", ") } },
+                         swell::tr ("Save", "Enregistrer", "Guardar"),
                          [safe] (const juce::StringArray& v)
                          {
                              auto* ed = safe.getComponent();
                              if (ed == nullptr) return;
                              if (ed->proc.saveUserPreset (v[0], dialogs::splitTags (v[1]), true).isEmpty())
-                                 ed->showError ("Save Preset As", ed->proc.getPresetError());
+                                 ed->showError (swell::tr ("Save Preset As", "Enregistrer le preset sous", "Guardar preset como"), ed->proc.getPresetError());
                              ed->refreshPresetInfo();
                          });
 }
@@ -692,8 +697,9 @@ void SwellKeysEditor::editTags()
     const auto key = proc.getCurrentPresetKey();
     if (presets.find (key) == nullptr) return;
     juce::Component::SafePointer<SwellKeysEditor> safe (this);
-    dialogs::askForText (*this, "Edit Tags", "Your tags for \"" + proc.getCurrentPresetName() + "\", separated by commas.",
-                         { { "Tags", presets.userTags (key).joinIntoString (", ") } }, "Save Tags",
+    dialogs::askForText (*this, swell::tr ("Edit Tags", "Modifier les tags", "Editar etiquetas"),
+                         swell::tr ("Your tags for \"", "Tes tags pour « ", "Tus etiquetas para «") + proc.getCurrentPresetName() + swell::tr ("\", separated by commas.", " », séparés par des virgules.", "», separadas por comas."),
+                         { { swell::tr ("Tags", "Tags", "Etiquetas"), presets.userTags (key).joinIntoString (", ") } }, swell::tr ("Save Tags", "Enregistrer les tags", "Guardar etiquetas"),
                          [safe, key] (const juce::StringArray& v)
                          {
                              if (auto* ed = safe.getComponent()) ed->presets.setUserTags (key, dialogs::splitTags (v[0]));
@@ -702,7 +708,7 @@ void SwellKeysEditor::editTags()
 
 void SwellKeysEditor::importPresetFile()
 {
-    chooser = std::make_unique<juce::FileChooser> ("Import a Swell Keys preset", juce::File::getSpecialLocation (juce::File::userHomeDirectory),
+    chooser = std::make_unique<juce::FileChooser> (swell::tr ("Import a Swell Keys preset", "Importer un preset Swell Keys", "Importar un preset de Swell Keys"), juce::File::getSpecialLocation (juce::File::userHomeDirectory),
                                                    juce::String ("*") + presetio::kExtension, true);
     juce::Component::SafePointer<SwellKeysEditor> safe (this);
     chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [safe] (const juce::FileChooser& fc)
@@ -711,7 +717,7 @@ void SwellKeysEditor::importPresetFile()
         const auto file = fc.getResult();
         if (ed == nullptr || ! file.existsAsFile()) return;
         const auto key = ed->presets.importFile (file);
-        if (key.isEmpty()) ed->showError ("Import Preset File", ed->presets.lastError());
+        if (key.isEmpty()) ed->showError (swell::tr ("Import Preset File", "Importer un fichier de preset", "Importar archivo de preset"), ed->presets.lastError());
         else ed->loadPreset (key);
     });
 }
@@ -770,12 +776,12 @@ void SwellKeysEditor::timerCallback()
 
     const auto rate = proc.getCurrentSampleRate();
     juce::String s;
-    s << "Voices " << proc.getActiveVoices();
-    s << "     Instrument RAM " << (inst != nullptr ? juce::File::descriptionOfSizeInBytes ((juce::int64) inst->memoryBytes()) : juce::String ("-"));
-    if (inst != nullptr && inst->streamedSampleCount() > 0) s << " (" << inst->streamedSampleCount() << " samples streamed)";
-    s << "     Cache " << juce::File::descriptionOfSizeInBytes ((juce::int64) proc.getLibrary().cachedBytes());
-    if (rate > 0) s << "     " << juce::String (rate / 1000.0, 1) << " kHz / " << proc.getCurrentBlockSize() << " samples";
-    if (inst != nullptr && inst->missingFiles.size() > 0) s << "     " << inst->missingFiles.size() << " missing files";
+    s << swell::tr ("Voices ", "Voix ", "Voces ") << proc.getActiveVoices();
+    s << "     " << swell::tr ("Instrument RAM ", "RAM instrument ", "RAM instrumento ") << (inst != nullptr ? juce::File::descriptionOfSizeInBytes ((juce::int64) inst->memoryBytes()) : juce::String ("-"));
+    if (inst != nullptr && inst->streamedSampleCount() > 0) s << " (" << inst->streamedSampleCount() << " " << swell::tr ("samples streamed", "samples en streaming", "samples en streaming") << ")";
+    s << "     " << swell::tr ("Cache ", "Cache ", "Caché ") << juce::File::descriptionOfSizeInBytes ((juce::int64) proc.getLibrary().cachedBytes());
+    if (rate > 0) s << "     " << juce::String (rate / 1000.0, 1) << " kHz / " << proc.getCurrentBlockSize() << " " << swell::tr ("samples", "échantillons", "muestras");
+    if (inst != nullptr && inst->missingFiles.size() > 0) s << "     " << inst->missingFiles.size() << " " << swell::tr ("missing files", "fichiers manquants", "archivos que faltan");
     if (s != statusText || proc.isLoading()) { statusText = s; content.repaint(); }
     else content.repaint (keyboardArea.withWidth (70));
     content.repaint (statusArea);

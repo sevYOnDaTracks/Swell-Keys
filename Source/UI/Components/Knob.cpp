@@ -1,5 +1,6 @@
 #include "Knob.h"
 #include "../Theme/SwellKeysLook.h"
+#include "SwellLang.h"
 
 namespace swellkeys::ui
 {
@@ -18,7 +19,7 @@ Knob::Knob (juce::AudioProcessorValueTreeState& state, const juce::String& id, c
     slider.setDoubleClickReturnValue (true, (double) state.getParameterRange (id).convertFrom0to1 (state.getParameter (id)->getDefaultValue()));
     addAndMakeVisible (slider);
     attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (state, id, slider);
-    slider.setTooltip (state.getParameter (id)->getName (64) + " - double-click to reset");
+    slider.setTooltip (state.getParameter (id)->getName (64) + swell::tr (" - double-click to reset", " - double-clic pour réinitialiser", " - doble clic para restablecer"));
 }
 
 void Knob::resized()

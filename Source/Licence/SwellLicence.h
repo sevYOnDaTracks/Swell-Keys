@@ -100,6 +100,7 @@ private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void timerCallback() override { changeListenerCallback (nullptr); } // un essai peut finir pendant la session
     void submit();
+    void tryAutoActivation();
     juce::Rectangle<int> cardBounds() const;
 
     juce::SharedResourcePointer<Licence> licence;
@@ -111,6 +112,7 @@ private:
     juce::HyperlinkButton accountLink, buyLink;
     juce::String status;
     bool statusIsError = false;
+    bool autoActivationTried = false; // une seule tentative automatique par instance
 };
 
 // Écran d'activation posé par-dessus n'importe quelle fenêtre de plugin, en une ligne :

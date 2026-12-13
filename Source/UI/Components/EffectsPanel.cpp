@@ -2,6 +2,7 @@
 #include "../Theme/SwellKeysLook.h"
 #include "../Rack/RackModules.h"
 #include "../../Parameters/Parameters.h"
+#include "SwellLang.h"
 
 namespace swellkeys::ui
 {
@@ -44,12 +45,13 @@ void PowerButton::paintButton (juce::Graphics& g, bool over, bool down)
 
 EffectsPanel::EffectsPanel (juce::AudioProcessorValueTreeState& s, Effect e, std::function<double()> delayMs, std::function<double()> hostBpm)
     : state (s), effect (e), getDelayMs (std::move (delayMs)), getBpm (std::move (hostBpm)),
-      power (e == Effect::delay ? "Switch the delay on or off" : "Switch the reverb on or off"),
+      power (e == Effect::delay ? swell::tr ("Switch the delay on or off", "Activer ou couper le delay", "Activar o desactivar el delay")
+                                 : swell::tr ("Switch the reverb on or off", "Activer ou couper la reverb", "Activar o desactivar la reverb")),
       mix (s, e == Effect::delay ? params::id::dlyMix : params::id::revMix, "Mix")
 {
     namespace id = params::id;
     const bool delay = effect == Effect::delay;
-    auto add = [&] (const char* pid, const char* label)
+    auto add = [&] (const char* pid, const juce::String& label)
     {
         knobs.push_back (std::make_unique<Knob> (s, pid, label));
         boundIds.add (pid);
@@ -65,35 +67,35 @@ EffectsPanel::EffectsPanel (juce::AudioProcessorValueTreeState& s, Effect e, std
     addAndMakeVisible (mix);
     if (delay)
     {
-        delayTimeKnob = std::make_unique<Knob> (s, id::dlyTimeMs, "Time");
-        delayDivisionKnob = std::make_unique<Knob> (s, id::dlyDivision, "Time");
+        delayTimeKnob = std::make_unique<Knob> (s, id::dlyTimeMs, swell::tr ("Time", "Temps", "Tiempo"));
+        delayDivisionKnob = std::make_unique<Knob> (s, id::dlyDivision, swell::tr ("Time", "Temps", "Tiempo"));
         boundIds.add (id::dlyTimeMs);
         boundIds.add (id::dlyDivision);
         addChildComponent (*delayTimeKnob);
         addChildComponent (*delayDivisionKnob);
-        add (id::dlyFeedback, "Feedback");
-        add (id::dlyWidth, "Width");
-        add (id::dlyLowCut, "Low Cut");
-        add (id::dlyHighCut, "High Cut");
+        add (id::dlyFeedback, swell::tr ("Feedback", "Feedback", "Feedback"));
+        add (id::dlyWidth, swell::tr ("Width", "Largeur", "Anchura"));
+        add (id::dlyLowCut, swell::tr ("Low Cut", "Coupe-bas", "Corte graves"));
+        add (id::dlyHighCut, swell::tr ("High Cut", "Coupe-haut", "Corte agudos"));
         fillChoices (mode, s, id::dlyMode);
         modeAtt = std::make_unique<ComboAttachment> (s, id::dlyMode, mode);
-        mode.setTooltip ("Mono: one line in the centre. Stereo: left and right echo separately. Ping-Pong: every repeat crosses sides.");
+        mode.setTooltip (swell::tr ("Mono: one line in the centre. Stereo: left and right echo separately. Ping-Pong: every repeat crosses sides.", "Mono : une seule ligne au centre. Stéréo : gauche et droite répètent séparément. Ping-pong : chaque répétition change de côté.", "Mono: una línea en el centro. Estéreo: izquierda y derecha repiten por separado. Ping-pong: cada repetición cambia de lado."));
         toggle.setButtonText ("SYNC");
-        toggle.setTooltip ("Sync the delay time to the host tempo (note values, dotted and triplets)");
+        toggle.setTooltip (swell::tr ("Sync the delay time to the host tempo (note values, dotted and triplets)", "Cale le temps du delay sur le tempo de l'hôte (valeurs de notes, pointées et triolets)", "Sincroniza el tiempo del delay con el tempo del host (figuras, con puntillo y tresillos)"));
     }
     else
     {
-        add (id::revLength, "Length");
-        add (id::revSize, "Size");
-        add (id::revPredelay, "Pre-delay");
-        add (id::revTone, "Tone");
-        add (id::revDamping, "Damping");
-        add (id::revWidth, "Width");
+        add (id::revLength, swell::tr ("Length", "Durée", "Duración"));
+        add (id::revSize, swell::tr ("Size", "Taille", "Tamaño"));
+        add (id::revPredelay, swell::tr ("Pre-delay", "Pré-délai", "Predelay"));
+        add (id::revTone, swell::tr ("Tone", "Ton", "Tono"));
+        add (id::revDamping, swell::tr ("Damping", "Amorti", "Absorción"));
+        add (id::revWidth, swell::tr ("Width", "Largeur", "Anchura"));
         fillChoices (mode, s, id::revAlgo);
         modeAtt = std::make_unique<ComboAttachment> (s, id::revAlgo, mode);
-        mode.setTooltip ("Reverb algorithm: Room, Hall, Plate, Chamber or Ambient (each a different space, not just a different length)");
+        mode.setTooltip (swell::tr ("Reverb algorithm: Room, Hall, Plate, Chamber or Ambient (each a different space, not just a different length)", "Algorithme de reverb : Room, Hall, Plate, Chamber ou Ambient (chacun est un espace différent, pas seulement une autre durée)", "Algoritmo de reverb: Room, Hall, Plate, Chamber o Ambient (cada uno es un espacio distinto, no solo otra duración)"));
         toggle.setButtonText ("HQ");
-        toggle.setTooltip ("High quality: twice the reverb density (smoother tail, more CPU)");
+        toggle.setTooltip (swell::tr ("High quality: twice the reverb density (smoother tail, more CPU)", "Haute qualité : deux fois plus de densité (queue plus douce, plus de CPU)", "Alta calidad: el doble de densidad (cola más suave, más CPU)"));
     }
     toggle.setClickingTogglesState (true);
     powerAtt = std::make_unique<ButtonAttachment> (s, delay ? id::dlyOn : id::revOn, power);
@@ -123,7 +125,7 @@ void EffectsPanel::refresh()
         const double ms = getDelayMs != nullptr ? getDelayMs() : 0.0;
         const double bpm = getBpm != nullptr ? getBpm() : 120.0;
         const auto main = ms < 100.0 ? juce::String (ms, 1) + " ms" : juce::String (juce::roundToInt (ms)) + " ms";
-        const auto sub = sync ? juce::String (bpm, std::abs (bpm - std::round (bpm)) < 0.005 ? 0 : 2) + " BPM" : juce::String ("FREE TIME");
+        const auto sub = sync ? juce::String (bpm, std::abs (bpm - std::round (bpm)) < 0.005 ? 0 : 2) + " BPM" : swell::tr ("FREE TIME", "TEMPS LIBRE", "TIEMPO LIBRE");
         const float fb = state.getRawParameterValue (params::id::dlyFeedback)->load();
         changed |= main != readoutMain || sub != readoutSub || std::abs ((float) ms - shownA) > 0.05f || std::abs (fb - shownB) > 0.05f;
         readoutMain = main;
@@ -195,7 +197,7 @@ void EffectsPanel::paint (juce::Graphics& g)
     g.setColour (on ? colours::text : colours::textDim);
     drawSpacedText (g, delay ? "DELAY" : "REVERB", { tx, header.getY() + 12.0f, 260.0f, 22.0f }, uiFont (17.0f, true), 0.12f, juce::Justification::centredLeft);
     g.setColour (on ? colours::champagne : colours::textDim.withAlpha (0.8f));
-    drawSpacedText (g, on ? juce::String ("ALL PARAMETERS") : juce::String ("OFF  -  ALL PARAMETERS"), { tx, header.getY() + 34.0f, 260.0f, 16.0f },
+    drawSpacedText (g, on ? swell::tr ("ALL PARAMETERS", "TOUS LES PARAMÈTRES", "TODOS LOS PARÁMETROS") : swell::tr ("OFF  -  ALL PARAMETERS", "COUPÉ  -  TOUS LES PARAMÈTRES", "APAGADO  -  TODOS LOS PARÁMETROS"), { tx, header.getY() + 34.0f, 260.0f, 16.0f },
                     uiFont (12.0f, true), 0.2f, juce::Justification::centredLeft);
     g.setColour (colours::border.withAlpha (0.55f));
     g.fillRect (20.0f, (float) kHeaderHeight - 0.5f, (float) getWidth() - 40.0f, 1.0f);

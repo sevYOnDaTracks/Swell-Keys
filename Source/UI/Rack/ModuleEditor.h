@@ -2,6 +2,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "../Components/EffectsPanel.h"
 #include "../Components/IconButton.h"
+#include "SwellLang.h"
 
 class SwellKeysProcessor;
 
@@ -32,7 +33,7 @@ public:
 private:
     SwellKeysProcessor& proc;
     std::unique_ptr<EffectsPanel> panel;
-    IconButton closeButton { IconButton::Icon::close, "Close the details (Esc)" };
+    IconButton closeButton { IconButton::Icon::close, swell::tr ("Close the details (Esc)", "Fermer les détails (Échap)", "Cerrar los detalles (Esc)") };
     juce::String shownId;
 };
 }

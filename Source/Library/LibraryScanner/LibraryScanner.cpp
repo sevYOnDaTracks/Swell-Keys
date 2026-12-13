@@ -1,4 +1,5 @@
 #include "LibraryScanner.h"
+#include "SwellLang.h"
 #include "../LibraryIndexer/LibraryIndex.h"
 #include <set>
 
@@ -202,9 +203,9 @@ LibraryModel LibraryScanner::scan (const std::vector<Root>& roots, std::function
         if (! info.available)
         {
             // One line for the whole folder (disk unplugged, folder moved): not one "missing" line per sample.
-            model.problems.add (r.label.isEmpty() ? "Library folder not found: " + r.folder.getFullPathName()
-                                                  : "Library \"" + r.label + "\" not available: " + r.folder.getFullPathName()
-                                                        + " (disk unplugged or folder moved: use Relocate)");
+            model.problems.add (r.label.isEmpty() ? swell::tr ("Library folder not found: ", "Dossier de bibliothèque introuvable : ", "Carpeta de biblioteca no encontrada: ") + r.folder.getFullPathName()
+                                                  : swell::tr ("Library \"", "Bibliothèque « ", "Biblioteca «") + r.label + swell::tr ("\" not available: ", " » indisponible : ", "» no disponible: ") + r.folder.getFullPathName()
+                                                        + swell::tr (" (disk unplugged or folder moved: use Relocate)", " (disque débranché ou dossier déplacé : utilise Déplacer)", " (disco desconectado o carpeta movida: usa Reubicar)"));
             continue;
         }
         if (! scanRoot (model, (int) i, r, shouldCancel)) return model;

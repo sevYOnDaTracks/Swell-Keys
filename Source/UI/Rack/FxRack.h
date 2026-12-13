@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "FxModule.h"
+#include "SwellLang.h"
 #include <memory>
 #include <vector>
 
@@ -61,7 +62,7 @@ private:
     class Chevron : public juce::Button
     {
     public:
-        Chevron (bool r) : juce::Button (r ? "Next modules" : "Previous modules"), right (r) { setTooltip (getName()); }
+        Chevron (bool r) : juce::Button (r ? swell::tr ("Next modules", "Modules suivants", "Módulos siguientes") : swell::tr ("Previous modules", "Modules précédents", "Módulos anteriores")), right (r) { setTooltip (getName()); }
         void paintButton (juce::Graphics&, bool over, bool down) override;
     private:
         bool right;

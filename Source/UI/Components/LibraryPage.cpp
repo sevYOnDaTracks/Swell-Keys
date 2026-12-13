@@ -9,7 +9,7 @@ namespace swellkeys::ui
 {
 namespace
 {
-juce::String plural (int n, const char* one, const char* many) { return juce::String (n) + " " + (n == 1 ? one : many); }
+juce::String plural (int n, const juce::String& one, const juce::String& many) { return juce::String (n) + " " + (n == 1 ? one : many); }
 juce::String sizeText (juce::int64 bytes) { return juce::File::descriptionOfSizeInBytes (bytes); }
 
 void sectionTitle (juce::Graphics& g, const juce::String& t, juce::Rectangle<int> r)
@@ -26,17 +26,17 @@ class LibraryPage::LibraryRow : public juce::Component
 public:
     LibraryRow (LibraryPage& p, const LibraryRoot& r) : page (p), root (r)
     {
-        title = root.label.isEmpty() ? juce::String ("Main library") : root.label;
-        relocateButton.setTooltip ("Choose the folder where this library is now (instrument ids are kept)");
+        title = root.label.isEmpty() ? swell::tr ("Main library", "Bibliothèque principale", "Biblioteca principal") : root.label;
+        relocateButton.setTooltip (swell::tr ("Choose the folder where this library is now (instrument ids are kept)", "Choisis le dossier où se trouve maintenant cette bibliothèque (les identifiants des instruments sont conservés)", "Elige la carpeta donde está ahora esta biblioteca (se conservan los identificadores de los instrumentos)"));
         relocateButton.onClick = [this] { page.relocate (root.label, root.folder); };
         addAndMakeVisible (relocateButton);
-        showButton.setTooltip ("Show the folder in the Finder");
+        showButton.setTooltip (swell::tr ("Show the folder in the Finder", "Afficher le dossier dans le Finder", "Mostrar la carpeta en el Finder"));
         showButton.setEnabled (root.available);
         showButton.onClick = [this] { root.folder.revealToUser(); };
         addAndMakeVisible (showButton);
         if (root.label.isNotEmpty())
         {
-            removeButton.setTooltip ("Remove this library from Swell Keys (no file is deleted)");
+            removeButton.setTooltip (swell::tr ("Remove this library from Swell Keys (no file is deleted)", "Retirer cette bibliothèque de Swell Keys (aucun fichier n'est supprimé)", "Quitar esta biblioteca de Swell Keys (no se borra ningún archivo)"));
             removeButton.onClick = [this] { page.removeLibrary (root.label, title); };
             addAndMakeVisible (removeButton);
         }
@@ -63,17 +63,18 @@ public:
         g.fillRoundedRectangle (pill, 9.0f);
         g.setColour (pillColour);
         g.setFont (uiFont (11.0f, true));
-        g.drawText (root.available ? "AVAILABLE" : "UNAVAILABLE", pill, juce::Justification::centred);
+        g.drawText (root.available ? swell::tr ("AVAILABLE", "DISPONIBLE", "DISPONIBLE") : swell::tr ("UNAVAILABLE", "INDISPONIBLE", "NO DISPONIBLE"), pill, juce::Justification::centred);
 
         g.setColour (colours::textDim);
         g.setFont (uiFont (12.5f));
-        const auto path = root.folder == juce::File() ? juce::String ("No folder chosen") : root.folder.getFullPathName();
+        const auto path = root.folder == juce::File() ? swell::tr ("No folder chosen", "Aucun dossier choisi", "Ninguna carpeta elegida") : root.folder.getFullPathName();
         g.drawText (path, text.removeFromTop (18), juce::Justification::centredLeft, true);
         g.setColour (colours::text.withAlpha (0.85f));
         g.setFont (uiFont (13.0f));
         const auto counts = root.available
-            ? plural (root.instrumentCount, "instrument", "instruments") + "   " + plural (root.sampleCount, "sample", "samples") + "   " + sizeText (root.totalBytes) + " of audio files"
-            : juce::String ("Folder not found (disk unplugged, moved or renamed): use Relocate...");
+            ? plural (root.instrumentCount, swell::tr ("instrument", "instrument", "instrumento"), swell::tr ("instruments", "instruments", "instrumentos")) + "   "
+                  + plural (root.sampleCount, "sample", "samples") + "   " + sizeText (root.totalBytes) + swell::tr (" of audio files", " de fichiers audio", " de archivos de audio")
+            : swell::tr ("Folder not found (disk unplugged, moved or renamed): use Relocate...", "Dossier introuvable (disque débranché, déplacé ou renommé) : utilise Déplacer...", "Carpeta no encontrada (disco desconectado, movida o renombrada): usa Reubicar...");
         g.drawText (counts, text.removeFromTop (18), juce::Justification::centredLeft, true);
     }
 
@@ -89,7 +90,7 @@ private:
     LibraryPage& page;
     LibraryRoot root;
     juce::String title;
-    juce::TextButton relocateButton { "Relocate..." }, showButton { "Show" }, removeButton { "Remove..." };
+    juce::TextButton relocateButton { swell::tr ("Relocate...", "Déplacer...", "Reubicar...") }, showButton { swell::tr ("Show", "Afficher", "Mostrar") }, removeButton { swell::tr ("Remove...", "Retirer...", "Quitar...") };
 };
 
 //==============================================================================
@@ -159,31 +160,31 @@ LibraryPage::LibraryPage (LibraryService& lib, PresetManager& pm) : library (lib
     rowsView.setScrollBarThickness (8);
     addAndMakeVisible (rowsView);
 
-    importButton.setTooltip ("Add another library folder (its instruments join the browser; no file is copied)");
+    importButton.setTooltip (swell::tr ("Add another library folder (its instruments join the browser; no file is copied)", "Ajouter un autre dossier de bibliothèque (ses instruments rejoignent le navigateur ; aucun fichier n'est copié)", "Añadir otra carpeta de biblioteca (sus instrumentos se suman al navegador; no se copia ningún archivo)"));
     importButton.onClick = [this] { importLibrary(); };
-    rescanButton.setTooltip ("Read every library folder again (new instruments, removed files)");
+    rescanButton.setTooltip (swell::tr ("Read every library folder again (new instruments, removed files)", "Relire tous les dossiers de bibliothèque (nouveaux instruments, fichiers supprimés)", "Volver a leer todas las carpetas de biblioteca (instrumentos nuevos, archivos eliminados)"));
     rescanButton.onClick = [this] { setError ({}); library.rescan(); updateLive ({}); };
-    reportButton.setTooltip ("Write the sample mapping of every instrument to a Markdown file and show it");
+    reportButton.setTooltip (swell::tr ("Write the sample mapping of every instrument to a Markdown file and show it", "Écrire le mapping des samples de chaque instrument dans un fichier Markdown et l'afficher", "Escribir el mapeo de samples de cada instrumento en un archivo Markdown y mostrarlo"));
     reportButton.onClick = [this] { writeMappingReport(); };
-    forgetButton.setTooltip ("Stop listing the samples that are gone (their files are not needed any more)");
+    forgetButton.setTooltip (swell::tr ("Stop listing the samples that are gone (their files are not needed any more)", "Ne plus lister les samples disparus (leurs fichiers ne sont plus nécessaires)", "Dejar de listar los samples que ya no están (sus archivos ya no hacen falta)"));
     forgetButton.onClick = [this] { library.forgetMissing(); };
     for (auto* b : { &importButton, &rescanButton, &reportButton, &forgetButton }) addAndMakeVisible (b);
 
-    missingList = std::make_unique<TextList> ("No missing sample.");
-    problemList = std::make_unique<TextList> ("No problem found.");
+    missingList = std::make_unique<TextList> (swell::tr ("No missing sample.", "Aucun sample manquant.", "No falta ningún sample."));
+    problemList = std::make_unique<TextList> (swell::tr ("No problem found.", "Aucun problème trouvé.", "No se ha encontrado ningún problema."));
     addAndMakeVisible (*missingList);
     addAndMakeVisible (*problemList);
 
-    cacheBox.setTooltip ("Memory kept for instruments loaded earlier, so switching back to them is instant");
+    cacheBox.setTooltip (swell::tr ("Memory kept for instruments loaded earlier, so switching back to them is instant", "Mémoire gardée pour les instruments chargés plus tôt : y revenir est instantané", "Memoria reservada para los instrumentos cargados antes: volver a ellos es instantáneo"));
     cacheBox.onChange = [this]
     {
         const int mb = cacheBox.getSelectedId();
         if (mb > 0 && mb != library.cacheBudgetMB()) library.setCacheBudgetMB (mb);
     };
-    streamingBox.addItem ("Off - every sample in memory", 1);
-    streamingBox.addItem ("Auto - stream very large instruments", 2);
-    streamingBox.addItem ("Always - stream from disk", 3);
-    streamingBox.setTooltip ("Disk streaming keeps only the start of each sample in memory and reads the rest while it plays");
+    streamingBox.addItem (swell::tr ("Off - every sample in memory", "Désactivé - tous les samples en mémoire", "Desactivado - todos los samples en memoria"), 1);
+    streamingBox.addItem (swell::tr ("Auto - stream very large instruments", "Auto - streaming des très gros instruments", "Auto - streaming de instrumentos muy grandes"), 2);
+    streamingBox.addItem (swell::tr ("Always - stream from disk", "Toujours - streaming depuis le disque", "Siempre - streaming desde el disco"), 3);
+    streamingBox.setTooltip (swell::tr ("Disk streaming keeps only the start of each sample in memory and reads the rest while it plays", "Le streaming garde seulement le début de chaque sample en mémoire et lit le reste pendant la lecture", "El streaming solo guarda en memoria el inicio de cada sample y lee el resto mientras suena"));
     auto applyStreaming = [this]
     {
         const int s = streamingBox.getSelectedId();
@@ -194,7 +195,7 @@ LibraryPage::LibraryPage (LibraryService& lib, PresetManager& pm) : library (lib
         updatePerformanceBoxes();
     };
     streamingBox.onChange = applyStreaming;
-    preloadBox.setTooltip ("Audio kept in memory from the start of each streamed sample");
+    preloadBox.setTooltip (swell::tr ("Audio kept in memory from the start of each streamed sample", "Audio gardé en mémoire au début de chaque sample en streaming", "Audio guardado en memoria del inicio de cada sample en streaming"));
     preloadBox.onChange = applyStreaming;
     for (auto* c : { &cacheBox, &streamingBox, &preloadBox }) addAndMakeVisible (c);
 
@@ -220,15 +221,15 @@ void LibraryPage::updatePerformanceBoxes()
     if (! preloadItems.contains (frames)) { preloadItems.add (frames); preloadItems.sort(); }
     preloadBox.clear (juce::dontSendNotification);
     for (int f : preloadItems)
-        preloadBox.addItem (juce::String (f) + " frames  (" + juce::String (juce::roundToInt (f / 48.0)) + " ms at 48 kHz)", f);
+        preloadBox.addItem (juce::String (f) + " " + swell::tr ("frames", "frames", "frames") + "  (" + juce::String (juce::roundToInt (f / 48.0)) + " " + swell::tr ("ms at 48 kHz", "ms à 48 kHz", "ms a 48 kHz") + ")", f);
     preloadBox.setSelectedId (frames, juce::dontSendNotification);
     preloadBox.setEnabled (mode != StreamingMode::off);
 
     const auto above = library.loadOptions().streamAboveBytes;
-    streamingHelp = mode == StreamingMode::off ? juce::String ("Every sample is decoded into memory.")
-                  : mode == StreamingMode::always ? juce::String ("Every long sample plays from the disk; only its start stays in memory.")
-                  : "Instruments bigger than " + sizeText (above) + " once decoded play from the disk.";
-    streamingHelp << " Applies to instruments loaded from now on.";
+    streamingHelp = mode == StreamingMode::off ? swell::tr ("Every sample is decoded into memory.", "Chaque sample est décodé en mémoire.", "Cada sample se decodifica en memoria.")
+                  : mode == StreamingMode::always ? swell::tr ("Every long sample plays from the disk; only its start stays in memory.", "Chaque sample long est lu depuis le disque ; seul son début reste en mémoire.", "Cada sample largo suena desde el disco; solo su inicio queda en memoria.")
+                  : swell::tr ("Instruments bigger than ", "Les instruments de plus de ", "Los instrumentos de más de ") + sizeText (above) + swell::tr (" once decoded play from the disk.", " une fois décodés sont lus depuis le disque.", " una vez decodificados suenan desde el disco.");
+    streamingHelp << swell::tr (" Applies to instruments loaded from now on.", " S'applique aux instruments chargés à partir de maintenant.", " Se aplica a los instrumentos cargados a partir de ahora.");
 }
 
 void LibraryPage::refresh()
@@ -248,9 +249,10 @@ void LibraryPage::refresh()
 
     juce::int64 decoded = 0;
     for (auto& i : m->instruments) decoded += estimateDecodedBytes (i);
-    totalsText = plural ((int) m->instruments.size(), "instrument", "instruments") + "   " + plural (m->totalSamples, "sample", "samples") + "   "
-               + plural (presets.count(), "preset", "presets") + "   " + sizeText (decoded) + " decoded";
-    if (m->scannedAt != juce::Time()) totalsText << "   (scanned " << m->scannedAt.toString (false, true, false) << ")";
+    totalsText = plural ((int) m->instruments.size(), swell::tr ("instrument", "instrument", "instrumento"), swell::tr ("instruments", "instruments", "instrumentos")) + "   "
+               + plural (m->totalSamples, "sample", "samples") + "   "
+               + plural (presets.count(), "preset", "presets") + "   " + sizeText (decoded) + swell::tr (" decoded", " décodés", " decodificados");
+    if (m->scannedAt != juce::Time()) totalsText << "   (" << swell::tr ("scanned ", "analysé le ", "analizado el ") << m->scannedAt.toString (false, true, false) << ")";
 
     missingList->setLines (m->missingFiles);
     forgetButton.setEnabled (! m->missingFiles.isEmpty());
@@ -269,16 +271,16 @@ void LibraryPage::updateLive (const Live& s)
     if (scanning != wasScanning || rescanButton.isEnabled() == scanning)
     {
         wasScanning = scanning;
-        rescanButton.setButtonText (scanning ? "Scanning..." : "Rescan Library");
+        rescanButton.setButtonText (scanning ? swell::tr ("Scanning...", "Analyse...", "Analizando...") : swell::tr ("Rescan Library", "Analyser à nouveau", "Volver a analizar"));
         rescanButton.setEnabled (! scanning);
     }
     juce::String live;
-    live << "Active streams: " << s.activeStreams << "  (this instance: " << s.heldByThisInstance << ")\n"
-         << "Underruns: " << s.underruns << "\n"
-         << "No free channel: " << s.exhausted << "\n"
-         << "Read errors: " << s.readErrors << "\n"
-         << "Streaming buffers in memory: " << (s.ringBytes > 0 ? sizeText ((juce::int64) s.ringBytes) : juce::String ("none (not used yet)"));
-    const auto cache = "In memory now: " + sizeText ((juce::int64) library.cachedBytes()) + " of " + sizeText ((juce::int64) library.cacheBudgetBytes());
+    live << swell::tr ("Active streams: ", "Flux actifs : ", "Flujos activos: ") << s.activeStreams << "  (" << swell::tr ("this instance: ", "cette instance : ", "esta instancia: ") << s.heldByThisInstance << ")\n"
+         << swell::tr ("Underruns: ", "Sous-alimentations : ", "Subdesbordamientos: ") << s.underruns << "\n"
+         << swell::tr ("No free channel: ", "Aucun canal libre : ", "Sin canal libre: ") << s.exhausted << "\n"
+         << swell::tr ("Read errors: ", "Erreurs de lecture : ", "Errores de lectura: ") << s.readErrors << "\n"
+         << swell::tr ("Streaming buffers in memory: ", "Tampons de streaming en mémoire : ", "Búferes de streaming en memoria: ") << (s.ringBytes > 0 ? sizeText ((juce::int64) s.ringBytes) : swell::tr ("none (not used yet)", "aucun (pas encore utilisés)", "ninguno (aún sin usar)"));
+    const auto cache = swell::tr ("In memory now: ", "En mémoire : ", "En memoria: ") + sizeText ((juce::int64) library.cachedBytes()) + swell::tr (" of ", " sur ", " de ") + sizeText ((juce::int64) library.cacheBudgetBytes());
     if (live != liveText || cache != cacheText)
     {
         liveText = live;
@@ -297,7 +299,8 @@ void LibraryPage::relocate (const juce::String& label, const juce::File& current
 {
     const auto start = current.isDirectory() ? current : current.getParentDirectory().isDirectory() ? current.getParentDirectory()
                                                                                                     : juce::File::getSpecialLocation (juce::File::userHomeDirectory);
-    chooser = std::make_unique<juce::FileChooser> (label.isEmpty() ? "Choose the folder of the main library" : "Choose the new folder of " + label, start, "", true);
+    chooser = std::make_unique<juce::FileChooser> (label.isEmpty() ? swell::tr ("Choose the folder of the main library", "Choisis le dossier de la bibliothèque principale", "Elige la carpeta de la biblioteca principal")
+                                                                   : swell::tr ("Choose the new folder of ", "Choisis le nouveau dossier de ", "Elige la nueva carpeta de ") + label, start, "", true);
     juce::Component::SafePointer<LibraryPage> safe (this);
     chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories, [safe, label] (const juce::FileChooser& fc)
     {
@@ -311,9 +314,10 @@ void LibraryPage::relocate (const juce::String& label, const juce::File& current
 void LibraryPage::removeLibrary (const juce::String& label, const juce::String& title)
 {
     juce::Component::SafePointer<LibraryPage> safe (this);
-    dialogs::confirm (dialogs::hostFor (*this), "Remove Library",
-                      "Remove \"" + title + "\" from Swell Keys? Its instruments leave the browser. No file is deleted: Import Library adds it back.",
-                      "Remove", [safe, label]
+    dialogs::confirm (dialogs::hostFor (*this), swell::tr ("Remove Library", "Retirer la bibliothèque", "Quitar biblioteca"),
+                      swell::tr ("Remove \"", "Retirer « ", "¿Quitar «") + title
+                          + swell::tr ("\" from Swell Keys? Its instruments leave the browser. No file is deleted: Import Library adds it back.", " » de Swell Keys ? Ses instruments quittent le navigateur. Aucun fichier n'est supprimé : Importer une bibliothèque la rajoute.", "» de Swell Keys? Sus instrumentos salen del navegador. No se borra ningún archivo: Importar biblioteca la vuelve a añadir."),
+                      swell::tr ("Remove", "Retirer", "Quitar"), [safe, label]
                       {
                           if (auto* p = safe.getComponent())
                               p->setError (p->library.removeLibrary (label) ? juce::String() : p->library.lastError());
@@ -322,7 +326,7 @@ void LibraryPage::removeLibrary (const juce::String& label, const juce::String& 
 
 void LibraryPage::importLibrary()
 {
-    chooser = std::make_unique<juce::FileChooser> ("Choose a library folder to import", juce::File::getSpecialLocation (juce::File::userHomeDirectory), "", true);
+    chooser = std::make_unique<juce::FileChooser> (swell::tr ("Choose a library folder to import", "Choisis un dossier de bibliothèque à importer", "Elige una carpeta de biblioteca para importar"), juce::File::getSpecialLocation (juce::File::userHomeDirectory), "", true);
     juce::Component::SafePointer<LibraryPage> safe (this);
     chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories, [safe] (const juce::FileChooser& fc)
     {
@@ -342,7 +346,7 @@ void LibraryPage::writeMappingReport()
         report.revealToUser();
     }
     else
-        setError ("Could not write " + report.getFullPathName());
+        setError (swell::tr ("Could not write ", "Impossible d'écrire ", "No se pudo escribir ") + report.getFullPathName());
 }
 
 //==============================================================================
@@ -355,9 +359,9 @@ void LibraryPage::paint (juce::Graphics& g)
     g.drawRoundedRectangle (bounds.reduced (0.5f), 12.0f, 1.0f);
 
     g.setColour (colours::text);
-    drawSpacedText (g, "Library & Settings", titleArea.toFloat(), displayFont (24.0f), 0.01f, juce::Justification::centredLeft);
+    drawSpacedText (g, swell::tr ("Library & Settings", "Bibliothèque et réglages", "Biblioteca y ajustes"), titleArea.toFloat(), displayFont (24.0f), 0.01f, juce::Justification::centredLeft);
 
-    sectionTitle (g, "Libraries", librariesHeader);
+    sectionTitle (g, swell::tr ("Libraries", "Bibliothèques", "Bibliotecas"), librariesHeader);
     if (errorText.isNotEmpty())
     {
         g.setColour (colours::danger);
@@ -366,23 +370,23 @@ void LibraryPage::paint (juce::Graphics& g)
     }
     g.setColour (colours::text.withAlpha (0.9f));
     g.setFont (uiFont (14.0f, true));
-    g.drawText ("Total   " + totalsText, totalsArea, juce::Justification::centredLeft, true);
+    g.drawText (swell::tr ("Total   ", "Total   ", "Total   ") + totalsText, totalsArea, juce::Justification::centredLeft, true);
 
-    sectionTitle (g, "Missing samples (" + juce::String (missingList->size()) + ")", missingHeader);
-    sectionTitle (g, "Problems (" + juce::String (problemList->size()) + ")", problemsHeader);
+    sectionTitle (g, swell::tr ("Missing samples (", "Samples manquants (", "Samples que faltan (") + juce::String (missingList->size()) + ")", missingHeader);
+    sectionTitle (g, swell::tr ("Problems (", "Problèmes (", "Problemas (") + juce::String (problemList->size()) + ")", problemsHeader);
 
-    sectionTitle (g, "Performance", perfArea.withHeight (26));
+    sectionTitle (g, swell::tr ("Performance", "Performances", "Rendimiento"), perfArea.withHeight (26));
     g.setColour (colours::textDim);
     g.setFont (uiFont (13.0f, true));
-    g.drawText ("Memory cache", cacheLabel, juce::Justification::centredLeft);
-    g.drawText ("Disk streaming", streamingLabel, juce::Justification::centredLeft);
-    g.drawText ("Preload", preloadLabel, juce::Justification::centredLeft);
+    g.drawText (swell::tr ("Memory cache", "Cache mémoire", "Caché de memoria"), cacheLabel, juce::Justification::centredLeft);
+    g.drawText (swell::tr ("Disk streaming", "Streaming depuis le disque", "Streaming desde disco"), streamingLabel, juce::Justification::centredLeft);
+    g.drawText (swell::tr ("Preload", "Préchargement", "Precarga"), preloadLabel, juce::Justification::centredLeft);
     g.setFont (uiFont (13.0f));
     g.setColour (colours::text.withAlpha (0.8f));
     g.drawText (cacheText, cacheInfoArea, juce::Justification::centredLeft, true);
     g.drawFittedText (streamingHelp, streamingHelpArea, juce::Justification::topLeft, 3);
 
-    sectionTitle (g, "Live streaming", liveArea.withHeight (26));
+    sectionTitle (g, swell::tr ("Live streaming", "Streaming en direct", "Streaming en directo"), liveArea.withHeight (26));
     g.setColour (colours::text.withAlpha (0.85f));
     g.setFont (uiFont (13.5f));
     auto lines = liveArea.withTrimmedTop (30);

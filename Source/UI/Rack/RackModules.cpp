@@ -1,4 +1,5 @@
 #include "RackModules.h"
+#include "SwellLang.h"
 #include "../Theme/SwellKeysLook.h"
 #include "../../PluginProcessor.h"
 
@@ -112,14 +113,14 @@ void drawRings (juce::Graphics& g, juce::Rectangle<float> r, float lengthSeconds
 DelayModule::DelayModule (SwellKeysProcessor& p)
     : FxModule ("delay", "DELAY"), proc (p),
       mix (p.apvts, params::id::dlyMix, "Mix"),
-      time (p.apvts, params::id::dlyTimeMs, "Time", Knob::Style::rack),
-      division (p.apvts, params::id::dlyDivision, "Time", Knob::Style::rack),
-      feedback (p.apvts, params::id::dlyFeedback, "Feedback", Knob::Style::rack)
+      time (p.apvts, params::id::dlyTimeMs, swell::tr ("Time", "Temps", "Tiempo"), Knob::Style::rack),
+      division (p.apvts, params::id::dlyDivision, swell::tr ("Time", "Temps", "Tiempo"), Knob::Style::rack),
+      feedback (p.apvts, params::id::dlyFeedback, swell::tr ("Feedback", "Feedback", "Feedback"), Knob::Style::rack)
 {
-    bindPower (p.apvts, params::id::dlyOn, "Switch the delay on or off");
+    bindPower (p.apvts, params::id::dlyOn, swell::tr ("Switch the delay on or off", "Activer ou couper le delay", "Activar o desactivar el delay"));
     setParameters (p.apvts, idsWithPrefix (params::effectIds, std::size (params::effectIds), "dly"));
     for (auto* c : std::initializer_list<juce::Component*> { &mix, &time, &division, &feedback }) addBodyControl (*c);
-    stylePill (sync, "Sync the delay time to the host tempo (note values, dotted and triplets)");
+    stylePill (sync, swell::tr ("Sync the delay time to the host tempo (note values, dotted and triplets)", "Cale le temps du delay sur le tempo de l'hôte (valeurs de notes, pointées et triolets)", "Sincroniza el tiempo del delay con el tempo del host (figuras, con puntillo y tresillos)"));
     syncAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, params::id::dlySync, sync);
     addHeaderControl (sync, 48);
     setTailSource ([&p] { return p.isDelayRunning(); });
@@ -170,13 +171,13 @@ void DelayModule::refreshBody()
 ReverbModule::ReverbModule (SwellKeysProcessor& p)
     : FxModule ("reverb", "REVERB"), proc (p),
       mix (p.apvts, params::id::revMix, "Mix"),
-      length (p.apvts, params::id::revLength, "Length", Knob::Style::rack),
-      tone (p.apvts, params::id::revTone, "Tone", Knob::Style::rack)
+      length (p.apvts, params::id::revLength, swell::tr ("Length", "Durée", "Duración"), Knob::Style::rack),
+      tone (p.apvts, params::id::revTone, swell::tr ("Tone", "Ton", "Tono"), Knob::Style::rack)
 {
-    bindPower (p.apvts, params::id::revOn, "Switch the reverb on or off");
+    bindPower (p.apvts, params::id::revOn, swell::tr ("Switch the reverb on or off", "Activer ou couper la reverb", "Activar o desactivar la reverb"));
     setParameters (p.apvts, idsWithPrefix (params::effectIds, std::size (params::effectIds), "rev"));
     for (auto* c : std::initializer_list<juce::Component*> { &mix, &length, &tone }) addBodyControl (*c);
-    stylePill (hq, "High quality: twice the reverb density (smoother tail, more CPU)");
+    stylePill (hq, swell::tr ("High quality: twice the reverb density (smoother tail, more CPU)", "Haute qualité : deux fois plus de densité (queue plus douce, plus de CPU)", "Alta calidad: el doble de densidad (cola más suave, más CPU)"));
     hqAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, params::id::revHQ, hq);
     addHeaderControl (hq, 38);
     setTailSource ([&p] { return p.isReverbRunning(); });
