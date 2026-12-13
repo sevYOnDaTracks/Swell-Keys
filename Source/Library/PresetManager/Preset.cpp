@@ -1,4 +1,5 @@
 #include "Preset.h"
+#include "SwellLang.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -153,14 +154,14 @@ bool fromVar (const juce::var& v, PresetData& out, juce::String& error)
     auto* obj = v.getDynamicObject();
     if (obj == nullptr)
     {
-        error = "not a Swell Keys preset (the file is not a JSON object)";
+        error = swell::tr ("not a Swell Keys preset (the file is not a JSON object)", "ce n'est pas un preset Swell Keys (le fichier n'est pas un objet JSON)", "no es un preset de Swell Keys (el archivo no es un objeto JSON)");
         return false;
     }
     const auto& tag = v["format"];
     if (! tag.isString() || tag.toString() != kFormatTag)
     {
-        error = tag.isVoid() ? "not a Swell Keys preset (no \"format\" tag)"
-                             : "not a Swell Keys preset (format \"" + tag.toString() + "\")";
+        error = tag.isVoid() ? swell::tr ("not a Swell Keys preset (no \"format\" tag)", "ce n'est pas un preset Swell Keys (pas de champ \"format\")", "no es un preset de Swell Keys (sin campo \"format\")")
+                             : swell::tr ("not a Swell Keys preset (format \"", "ce n'est pas un preset Swell Keys (format \"", "no es un preset de Swell Keys (formato \"") + tag.toString() + "\")";
         return false;
     }
 
@@ -224,19 +225,19 @@ bool read (const juce::File& file, PresetData& out, juce::String& error)
 {
     if (! file.existsAsFile())
     {
-        error = "file not found: " + file.getFullPathName();
+        error = swell::tr ("file not found: ", "fichier introuvable : ", "archivo no encontrado: ") + file.getFullPathName();
         return false;
     }
     if (file.getSize() > kMaxFileBytes)
     {
-        error = "file too large to be a preset: " + file.getFileName();
+        error = swell::tr ("file too large to be a preset: ", "fichier trop gros pour être un preset : ", "archivo demasiado grande para ser un preset: ") + file.getFileName();
         return false;
     }
     juce::var parsed;
     const auto result = juce::JSON::parse (file.loadFileAsString(), parsed);
     if (result.failed())
     {
-        error = file.getFileName() + ": invalid JSON (" + result.getErrorMessage() + ")";
+        error = file.getFileName() + swell::tr (": invalid JSON (", " : JSON non valide (", ": JSON no válido (") + result.getErrorMessage() + ")";
         return false;
     }
     if (! fromVar (parsed, out, error))

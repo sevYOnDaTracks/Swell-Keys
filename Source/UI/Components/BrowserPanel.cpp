@@ -6,21 +6,22 @@ namespace swellkeys::ui
 {
 namespace
 {
-const char* viewName (PresetManager::View v)
+juce::String viewName (PresetManager::View v)
 {
     switch (v)
     {
-        case PresetManager::View::library:    return "Library";
-        case PresetManager::View::favourites: return "Favourites";
-        case PresetManager::View::recent:     return "Recent";
-        case PresetManager::View::user:       return "User";
+        case PresetManager::View::library:    return swell::tr ("Library", "Bibliothèque", "Biblioteca");
+        case PresetManager::View::favourites: return swell::tr ("Favourites", "Favoris", "Favoritos");
+        case PresetManager::View::recent:     return swell::tr ("Recent", "Récents", "Recientes");
+        case PresetManager::View::user:       return swell::tr ("User", "Utilisateur", "Usuario");
     }
-    return "";
+    return {};
 }
 
 constexpr int kStarWidth = 30;
 constexpr float kThumbFocusY = 0.45f, kThumbZoom = 1.4f;   // category thumbnails: closer on the instrument
-const juce::String kUncategorised ("Uncategorised");
+// Display only (rows are grouped by it inside this window); the language is fixed for the process.
+const juce::String& uncategorised() { static const auto s = swell::tr ("Uncategorised", "Sans catégorie", "Sin categoría"); return s; }
 }
 
 //==============================================================================
@@ -98,7 +99,7 @@ public:
         if (! tags.isEmpty()) return;
         g.setColour (colours::textDim);
         g.setFont (uiFont (13.5f));
-        g.drawFittedText ("No tags yet. Right-click a preset and choose Edit Tags... to add some.",
+        g.drawFittedText (swell::tr ("No tags yet. Right-click a preset and choose Edit Tags... to add some.", "Pas encore de tags. Fais un clic droit sur un preset et choisis Modifier les tags... pour en ajouter.", "Aún no hay etiquetas. Haz clic derecho en un preset y elige Editar etiquetas... para añadirlas."),
                           getLocalBounds().reduced (12).withTrimmedBottom (40), juce::Justification::centred, 3);
     }
     void resized() override
@@ -148,7 +149,7 @@ private:
     juce::StringArray tags, selected;
     std::function<void (const juce::StringArray&)> onChange;
     juce::ListBox list;
-    juce::TextButton clear { "Clear tag filter" };
+    juce::TextButton clear { swell::tr ("Clear tag filter", "Effacer le filtre", "Borrar el filtro") };
 };
 
 //==============================================================================
@@ -157,14 +158,14 @@ BrowserPanel::BrowserPanel (PresetManager& pm) : presets (pm)
     tabs = std::make_unique<ViewTabs> (*this);
     addAndMakeVisible (*tabs);
 
-    search.setTextToShowWhenEmpty ("Search presets...", colours::textDim);
+    search.setTextToShowWhenEmpty (swell::tr ("Search presets...", "Chercher un preset...", "Buscar presets..."), colours::textDim);
     search.setFont (uiFont (15.0f));
     search.setIndents (14, 8);
     search.onTextChange = [this] { rebuildRows(); };
     search.onEscapeKey = [this] { search.clear(); rebuildRows(); };
     addAndMakeVisible (search);
 
-    categoryBox.setTooltip ("Show one category");
+    categoryBox.setTooltip (swell::tr ("Show one category", "Afficher une seule catégorie", "Mostrar una sola categoría"));
     categoryBox.onChange = [this]
     {
         if (updatingCategories) return;
@@ -173,7 +174,7 @@ BrowserPanel::BrowserPanel (PresetManager& pm) : presets (pm)
     };
     addAndMakeVisible (categoryBox);
 
-    tagsButton.setTooltip ("Show presets that have every chosen tag");
+    tagsButton.setTooltip (swell::tr ("Show presets that have every chosen tag", "Afficher les presets qui ont tous les tags choisis", "Mostrar los presets que tienen todas las etiquetas elegidas"));
     tagsButton.onClick = [this] { showTagPicker(); };
     addAndMakeVisible (tagsButton);
 
@@ -214,7 +215,7 @@ void BrowserPanel::refresh()
 void BrowserPanel::updateCategoryBox()
 {
     const auto cats = presets.categories();
-    juce::StringArray items { "All categories" };
+    juce::StringArray items { swell::tr ("All categories", "Toutes les catégories", "Todas las categorías") };
     items.addArray (cats);
     bool same = categoryBox.getNumItems() == items.size();
     for (int i = 0; same && i < items.size(); ++i) same = categoryBox.getItemText (i) == items[i];
@@ -231,7 +232,8 @@ void BrowserPanel::updateCategoryBox()
 
 void BrowserPanel::updateTagsButton()
 {
-    tagsButton.setButtonText (tagFilter.isEmpty() ? juce::String ("Tags") : "Tags (" + juce::String (tagFilter.size()) + ")");
+    const auto tagsWord = swell::tr ("Tags", "Tags", "Etiquetas");
+    tagsButton.setButtonText (tagFilter.isEmpty() ? tagsWord : tagsWord + " (" + juce::String (tagFilter.size()) + ")");
     tagsButton.setToggleState (! tagFilter.isEmpty(), juce::dontSendNotification);
 }
 
@@ -257,15 +259,15 @@ void BrowserPanel::rebuildRows()
         // Category by category, in the library's order (categories only known from preset files come after).
         auto order = presets.categories();
         for (auto& e : entries)
-            if (! order.contains (e.category.isEmpty() ? kUncategorised : e.category, true))
-                order.add (e.category.isEmpty() ? kUncategorised : e.category);
+            if (! order.contains (e.category.isEmpty() ? uncategorised() : e.category, true))
+                order.add (e.category.isEmpty() ? uncategorised() : e.category);
         for (auto& cat : order)
         {
             std::vector<int> members;
             for (int i = 0; i < (int) entries.size(); ++i)
             {
                 const auto& c = entries[(size_t) i].category;
-                if ((c.isEmpty() ? kUncategorised : c).equalsIgnoreCase (cat)) members.push_back (i);
+                if ((c.isEmpty() ? uncategorised() : c).equalsIgnoreCase (cat)) members.push_back (i);
             }
             if (members.empty()) continue;
             // Thumbnail: the category's illustration (its folder name, then its display name; one that cannot be
@@ -347,7 +349,7 @@ void BrowserPanel::setCurrentKey (const juce::String& key)
     {
         juce::String group;
         for (auto& e : entries)
-            if (e.key == key) { group = e.category.isEmpty() ? kUncategorised : e.category; break; }
+            if (e.key == key) { group = e.category.isEmpty() ? uncategorised() : e.category; break; }
         if (group.isNotEmpty() && collapsed.erase (group) > 0) rebuildRows();
     }
     const int row = rowForKey (key);
@@ -404,17 +406,17 @@ void BrowserPanel::showContextMenu (const Entry& e)
     const bool fav = presets.isFavourite (e.key);
     juce::PopupMenu menu;
     menu.addSectionHeader (e.name);
-    menu.addItem (1, "Load", e.available || e.source != PresetSource::instrument);
-    menu.addItem (2, fav ? "Remove from Favourites" : "Add to Favourites");
-    menu.addItem (3, "Edit Tags...");
+    menu.addItem (1, swell::tr ("Load", "Charger", "Cargar"), e.available || e.source != PresetSource::instrument);
+    menu.addItem (2, fav ? swell::tr ("Remove from Favourites", "Retirer des favoris", "Quitar de favoritos") : swell::tr ("Add to Favourites", "Ajouter aux favoris", "Añadir a favoritos"));
+    menu.addItem (3, swell::tr ("Edit Tags...", "Modifier les tags...", "Editar etiquetas..."));
     if (user)
     {
         menu.addSeparator();
-        menu.addItem (4, "Rename...");
-        menu.addItem (5, "Delete...");
+        menu.addItem (4, swell::tr ("Rename...", "Renommer...", "Renombrar..."));
+        menu.addItem (5, swell::tr ("Delete...", "Supprimer...", "Eliminar..."));
     }
     if (e.file != juce::File())
-        menu.addItem (6, "Show in Finder", e.file.existsAsFile());
+        menu.addItem (6, swell::tr ("Show in Finder", "Afficher dans le Finder", "Mostrar en el Finder"), e.file.existsAsFile());
 
     juce::Component::SafePointer<BrowserPanel> safe (this);
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&list).withMousePosition(), [safe, e] (int r)
@@ -427,8 +429,9 @@ void BrowserPanel::showContextMenu (const Entry& e)
         else if (r == 2) pm.setFavourite (e.key, ! pm.isFavourite (e.key));
         else if (r == 3)
         {
-            dialogs::askForText (host, "Edit Tags", "Your tags for \"" + e.name + "\", separated by commas.",
-                                 { { "Tags", pm.userTags (e.key).joinIntoString (", ") } }, "Save Tags",
+            dialogs::askForText (host, swell::tr ("Edit Tags", "Modifier les tags", "Editar etiquetas"),
+                                 swell::tr ("Your tags for \"", "Tes tags pour « ", "Tus etiquetas para «") + e.name + swell::tr ("\", separated by commas.", " », séparés par des virgules.", "», separadas por comas."),
+                                 { { swell::tr ("Tags", "Tags", "Etiquetas"), pm.userTags (e.key).joinIntoString (", ") } }, swell::tr ("Save Tags", "Enregistrer les tags", "Guardar etiquetas"),
                                  [safe, key = e.key] (const juce::StringArray& v)
                                  {
                                      if (auto* bb = safe.getComponent()) bb->presets.setUserTags (key, dialogs::splitTags (v[0]));
@@ -436,18 +439,19 @@ void BrowserPanel::showContextMenu (const Entry& e)
         }
         else if (r == 4)
         {
-            dialogs::askForText (host, "Rename Preset", {}, { { "Name", e.name } }, "Rename", [safe, key = e.key] (const juce::StringArray& v)
+            dialogs::askForText (host, swell::tr ("Rename Preset", "Renommer le preset", "Renombrar preset"), {}, { { swell::tr ("Name", "Nom", "Nombre"), e.name } }, swell::tr ("Rename", "Renommer", "Renombrar"), [safe, key = e.key] (const juce::StringArray& v)
             {
                 if (auto* bb = safe.getComponent()) bb->renamePreset (key, v[0]);
             });
         }
         else if (r == 5)
         {
-            dialogs::confirm (host, "Delete Preset", "Move \"" + e.name + "\" to the Trash?", "Delete", [safe, key = e.key]
+            dialogs::confirm (host, swell::tr ("Delete Preset", "Supprimer le preset", "Eliminar preset"),
+                              swell::tr ("Move \"", "Mettre « ", "¿Mover «") + e.name + swell::tr ("\" to the Trash?", " » à la corbeille ?", "» a la papelera?"), swell::tr ("Delete", "Supprimer", "Eliminar"), [safe, key = e.key]
             {
                 if (auto* bb = safe.getComponent())
                     if (! bb->presets.remove (key))
-                        dialogs::inform (dialogs::hostFor (*bb), "Delete Preset", bb->presets.lastError());
+                        dialogs::inform (dialogs::hostFor (*bb), swell::tr ("Delete Preset", "Supprimer le preset", "Eliminar preset"), bb->presets.lastError());
             });
         }
         else if (r == 6) e.file.revealToUser();
@@ -464,7 +468,7 @@ bool BrowserPanel::renamePreset (const juce::String& key, const juce::String& ne
     juce::String newKey;
     if (! presets.rename (key, name, &newKey))
     {
-        dialogs::inform (dialogs::hostFor (*this), "Rename Preset", presets.lastError());
+        dialogs::inform (dialogs::hostFor (*this), swell::tr ("Rename Preset", "Renommer le preset", "Renombrar preset"), presets.lastError());
         return false;
     }
     if (onRenamed && newKey.isNotEmpty()) onRenamed (key, newKey, name);
@@ -475,12 +479,12 @@ juce::String BrowserPanel::emptyMessage() const
 {
     if (! rows.empty()) return {};
     const bool filtered = search.getText().trim().isNotEmpty() || category.isNotEmpty() || ! tagFilter.isEmpty();
-    if (filtered) return "No preset matches the search or the filters.";
-    if (view == PresetManager::View::favourites) return "No favourites yet.\nClick the star of a preset to add it.";
-    if (view == PresetManager::View::recent) return "No preset loaded yet.";
-    if (view == PresetManager::View::user) return "No user presets yet.\nUse Save > Save As... in the top bar.";
-    if (isLibraryScanning && isLibraryScanning()) return "Scanning the library...";
-    return "No instrument found.\nOpen Library & Settings (gear button) to relocate or import a library.";
+    if (filtered) return swell::tr ("No preset matches the search or the filters.", "Aucun preset ne correspond à la recherche ou aux filtres.", "Ningún preset coincide con la búsqueda o los filtros.");
+    if (view == PresetManager::View::favourites) return swell::tr ("No favourites yet.\nClick the star of a preset to add it.", "Pas encore de favoris.\nClique sur l'étoile d'un preset pour l'ajouter.", "Aún no hay favoritos.\nHaz clic en la estrella de un preset para añadirlo.");
+    if (view == PresetManager::View::recent) return swell::tr ("No preset loaded yet.", "Aucun preset chargé pour l'instant.", "Aún no se ha cargado ningún preset.");
+    if (view == PresetManager::View::user) return swell::tr ("No user presets yet.\nUse Save > Save As... in the top bar.", "Pas encore de presets utilisateur.\nUtilise Sauver > Enregistrer sous... dans la barre du haut.", "Aún no hay presets de usuario.\nUsa Guardar > Guardar como... en la barra superior.");
+    if (isLibraryScanning && isLibraryScanning()) return swell::tr ("Scanning the library...", "Analyse de la bibliothèque...", "Analizando la biblioteca...");
+    return swell::tr ("No instrument found.\nOpen Library & Settings (gear button) to relocate or import a library.", "Aucun instrument trouvé.\nOuvre Bibliothèque et réglages (bouton engrenage) pour déplacer ou importer une bibliothèque.", "No se ha encontrado ningún instrumento.\nAbre Biblioteca y ajustes (botón de engranaje) para reubicar o importar una biblioteca.");
 }
 
 //==============================================================================
@@ -622,10 +626,11 @@ juce::String BrowserPanel::getTooltipForRow (int row)
     if (! juce::isPositiveAndBelow (row, (int) rows.size()) || rows[(size_t) row].header) return {};
     const auto& e = entries[(size_t) rows[(size_t) row].entry];
     if (! e.available)
-        return "Instrument not installed: " + e.instrumentId + ". Relocate or import the library that contains it (gear button).";
+        return swell::tr ("Instrument not installed: ", "Instrument non installé : ", "Instrumento no instalado: ") + e.instrumentId
+               + swell::tr (". Relocate or import the library that contains it (gear button).", ". Déplace ou importe la bibliothèque qui le contient (bouton engrenage).", ". Reubica o importa la biblioteca que lo contiene (botón de engranaje).");
     juce::StringArray lines;
     if (e.description.isNotEmpty()) lines.add (e.description);
-    if (! e.tags.isEmpty()) lines.add ("Tags: " + e.tags.joinIntoString (", "));
+    if (! e.tags.isEmpty()) lines.add (swell::tr ("Tags: ", "Tags : ", "Etiquetas: ") + e.tags.joinIntoString (", "));
     return lines.joinIntoString ("\n");
 }
 }

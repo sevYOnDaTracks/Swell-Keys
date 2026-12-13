@@ -20,6 +20,23 @@ jobs:
         if: runner.os == 'macOS'
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64' -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DSWELL_COPY_AFTER_BUILD=OFF -DSWELL_BUILD_TESTS=OFF
       - run: cmake --build build --config Release --parallel 3
+      # The MSVC runtime is linked statically (CMAKE_MSVC_RUNTIME_LIBRARY): no VCRUNTIME140.dll / MSVCP140.dll needed on the user's PC.
+      - name: Check Windows binaries do not need the Visual C++ runtime DLLs
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe | Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1
+          if (-not $dumpbin) { throw 'dumpbin.exe not found' }
+          $bins = @('build/SwellKeys_artefacts/Release/VST3/Swell Keys.vst3/Contents/x86_64-win/Swell Keys.vst3',
+                    'build/SwellKeys_artefacts/Release/Standalone/Swell Keys.exe')
+          foreach ($bin in $bins) {
+            if (-not (Test-Path -LiteralPath $bin)) { throw "Missing $bin" }
+            $deps = & $dumpbin.FullName /dependents $bin | Out-String
+            Write-Host $deps
+            if ($deps -match '(?i)vcruntime|msvcp|api-ms-win-crt') { throw "$bin depends on the Visual C++ runtime DLLs" }
+          }
+          Write-Host 'OK: no VCRUNTIME / MSVCP / api-ms-win-crt dependency.'
       # The engine tests need the sample library: they run on the development Mac, not here.
       - name: Package macOS bundles with executable permissions
         if: runner.os == 'macOS'

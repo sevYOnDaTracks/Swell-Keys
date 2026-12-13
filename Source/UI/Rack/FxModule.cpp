@@ -2,6 +2,7 @@
 #include "../Components/EffectsPanel.h"
 #include "../Components/Controls.h"
 #include "../Theme/SwellKeysLook.h"
+#include "SwellLang.h"
 
 namespace swellkeys::ui
 {
@@ -131,8 +132,8 @@ void FxModule::showHeaderMenu()
 {
     juce::PopupMenu menu;
     menu.addSectionHeader (title);
-    menu.addItem (1, "Reset module", ! parameterIds.isEmpty());
-    if (canExpand()) menu.addItem (2, "Open details");
+    menu.addItem (1, swell::tr ("Reset module", "Réinitialiser le module", "Restablecer módulo"), ! parameterIds.isEmpty());
+    if (canExpand()) menu.addItem (2, swell::tr ("Open details", "Ouvrir les détails", "Abrir detalles"));
     juce::Component::SafePointer<FxModule> safe (this);
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [safe] (int r)
     {

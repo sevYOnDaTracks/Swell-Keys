@@ -1,5 +1,6 @@
 #include "AppPaths.h"
 #include <filesystem>
+#include "SwellLang.h"
 
 namespace swellkeys::paths
 {
@@ -9,7 +10,6 @@ juce::CriticalSection& settingsLock() { static juce::CriticalSection l; return l
 juce::File& overrideRoot() { static juce::File f; return f; }
 juce::File& overrideSupport() { static juce::File f; return f; }
 
-juce::String fr (const char* utf8) { return juce::String (juce::CharPointer_UTF8 (utf8)); }
 
 // Resolves symbolic links and "..", so /tmp/x and /private/tmp/x, or a link to a library, compare as the same
 // folder. Works for folders that do not exist (any more): the existing part of the path is resolved.
@@ -57,21 +57,22 @@ juce::var extrasToVar (const std::vector<LibraryRootSetting>& extras)
 
 juce::String describe (const LibraryRootSetting& r)
 {
-    return r.label.isEmpty() ? fr ("the main library") : fr ("\"") + r.label + fr ("\"");
+    return r.label.isEmpty() ? swell::tr ("the main library", "la bibliothèque principale", "la biblioteca principal") : swell::tr ("\"", "« ", "«") + r.label + swell::tr ("\"", " »", "»");
 }
 
 // Empty if 'folder' can become a library next to 'others', else the reason (English, shown as is in the UI).
 juce::String checkFolder (const juce::File& folder, const std::vector<LibraryRootSetting>& others)
 {
-    if (! folder.isDirectory()) return fr ("This folder cannot be found or is not a folder.");
+    if (! folder.isDirectory()) return swell::tr ("This folder cannot be found or is not a folder.", "Ce dossier est introuvable ou n'est pas un dossier.", "Esta carpeta no se encuentra o no es una carpeta.");
     const auto f = canonical (folder);
     for (auto& o : others)
     {
         if (o.folder == juce::File()) continue;   // main library not chosen yet
         const auto g = canonical (o.folder);
-        if (f == g) return fr ("This folder is already in the library.");
-        if (f.isAChildOf (g)) return fr ("This folder is already in the library: it is inside ") + describe (o) + ".";
-        if (g.isAChildOf (f)) return fr ("This folder already contains ") + describe (o) + fr (": choose a folder that does not contain another library.");
+        if (f == g) return swell::tr ("This folder is already in the library.", "Ce dossier est déjà dans la bibliothèque.", "Esta carpeta ya está en la biblioteca.");
+        if (f.isAChildOf (g)) return swell::tr ("This folder is already in the library: it is inside ", "Ce dossier est déjà dans la bibliothèque : il est dans ", "Esta carpeta ya está en la biblioteca: está dentro de ") + describe (o) + ".";
+        if (g.isAChildOf (f)) return swell::tr ("This folder already contains ", "Ce dossier contient déjà ", "Esta carpeta ya contiene ") + describe (o)
+                                     + swell::tr (": choose a folder that does not contain another library.", " : choisis un dossier qui ne contient pas d'autre bibliothèque.", ": elige una carpeta que no contenga otra biblioteca.");
     }
     return {};
 }
@@ -200,7 +201,7 @@ juce::String addExtraLibraryRoot (const juce::File& folder, juce::String& error)
     extras.push_back ({ folder, label });
     if (! updateSettings ([&] (juce::DynamicObject& o) { o.setProperty ("extraLibraryRoots", extrasToVar (extras)); }))
     {
-        error = fr ("The settings could not be saved (Settings.json).");
+        error = swell::tr ("The settings could not be saved (Settings.json).", "Les réglages n'ont pas pu être enregistrés (Settings.json).", "No se pudieron guardar los ajustes (Settings.json).");
         return {};
     }
     return label;
@@ -221,7 +222,7 @@ bool relocateLibraryRoot (const juce::String& label, const juce::File& folder, j
     const juce::ScopedLock sl (settingsLock());
     auto roots = libraryRoots();
     auto self = std::find_if (roots.begin(), roots.end(), [&] (auto& r) { return r.label == label; });
-    if (self == roots.end()) { error = fr ("Unknown library: ") + label; return false; }
+    if (self == roots.end()) { error = swell::tr ("Unknown library: ", "Bibliothèque inconnue : ", "Biblioteca desconocida: ") + label; return false; }
     roots.erase (self);
     error = checkFolder (folder, roots);
     if (error.isNotEmpty()) return false;
@@ -235,7 +236,7 @@ bool relocateLibraryRoot (const juce::String& label, const juce::File& folder, j
         for (auto& e : extras) if (e.label == label) e.folder = folder;
         ok = updateSettings ([&] (juce::DynamicObject& o) { o.setProperty ("extraLibraryRoots", extrasToVar (extras)); });
     }
-    if (! ok) error = fr ("The settings could not be saved (Settings.json).");
+    if (! ok) error = swell::tr ("The settings could not be saved (Settings.json).", "Les réglages n'ont pas pu être enregistrés (Settings.json).", "No se pudieron guardar los ajustes (Settings.json).");
     return ok;
 }
 }

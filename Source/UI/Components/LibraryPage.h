@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "IconButton.h"
+#include "SwellLang.h"
 #include "../../Library/LibraryService.h"
 #include "../../Library/PresetManager/PresetManager.h"
 
@@ -40,12 +41,14 @@ private:
 
     LibraryService& library;
     PresetManager& presets;
-    IconButton closeButton { IconButton::Icon::close, "Close" };
+    IconButton closeButton { IconButton::Icon::close, swell::tr ("Close", "Fermer", "Cerrar") };
     juce::Viewport rowsView;
     juce::Component rowsHolder;
     juce::OwnedArray<LibraryRow> rows;
-    juce::TextButton importButton { "Import Library..." }, rescanButton { "Rescan Library" }, reportButton { "Write Mapping Report" };
-    juce::TextButton forgetButton { "Forget missing samples" };
+    juce::TextButton importButton { swell::tr ("Import Library...", "Importer une bibliothèque...", "Importar biblioteca...") },
+                     rescanButton { swell::tr ("Rescan Library", "Analyser à nouveau", "Volver a analizar") },
+                     reportButton { swell::tr ("Write Mapping Report", "Écrire le rapport de mapping", "Escribir informe de mapeo") };
+    juce::TextButton forgetButton { swell::tr ("Forget missing samples", "Oublier les samples manquants", "Olvidar samples que faltan") };
     std::unique_ptr<TextList> missingList, problemList;
     juce::ComboBox cacheBox, streamingBox, preloadBox;
     std::unique_ptr<juce::FileChooser> chooser;

@@ -2,6 +2,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "../../Library/PresetManager/PresetManager.h"
 #include "../Illustrations.h"
+#include "SwellLang.h"
 #include <set>
 
 namespace swellkeys::ui
@@ -100,7 +101,7 @@ private:
     std::unique_ptr<ViewTabs> tabs;
     juce::TextEditor search;
     juce::ComboBox categoryBox;
-    juce::TextButton tagsButton { "Tags" };
+    juce::TextButton tagsButton { swell::tr ("Tags", "Tags", "Etiquetas") };
     juce::ListBox list;
     juce::Rectangle<int> countArea;
     bool updatingCategories = false;

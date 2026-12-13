@@ -10,6 +10,7 @@
 #include "UI/Rack/FxRack.h"
 #include "UI/Rack/ModuleEditor.h"
 #include "UI/Illustrations.h"
+#include "SwellLang.h"
 
 using Knob = swellkeys::ui::Knob;
 
@@ -82,12 +83,12 @@ private:
     juce::Image logo;
 
     using IconButton = swellkeys::ui::IconButton;
-    IconButton prevButton { IconButton::Icon::prev, "Previous preset (in the browser's list)" };
-    IconButton nextButton { IconButton::Icon::next, "Next preset (in the browser's list)" };
-    IconButton randomButton { IconButton::Icon::dice, "Random preset (from the browser's list)" };
-    IconButton favouriteButton { IconButton::Icon::star, "Add the preset to the favourites" };
-    IconButton gearButton { IconButton::Icon::gear, "Library and settings" };
-    swellkeys::ui::MenuButton saveButton { "SAVE" };
+    IconButton prevButton { IconButton::Icon::prev, swell::tr ("Previous preset (in the browser's list)", "Preset précédent (dans la liste du navigateur)", "Preset anterior (en la lista del navegador)") };
+    IconButton nextButton { IconButton::Icon::next, swell::tr ("Next preset (in the browser's list)", "Preset suivant (dans la liste du navigateur)", "Preset siguiente (en la lista del navegador)") };
+    IconButton randomButton { IconButton::Icon::dice, swell::tr ("Random preset (from the browser's list)", "Preset au hasard (dans la liste du navigateur)", "Preset aleatorio (de la lista del navegador)") };
+    IconButton favouriteButton { IconButton::Icon::star, swell::tr ("Add the preset to the favourites", "Ajouter le preset aux favoris", "Añadir el preset a favoritos") };
+    IconButton gearButton { IconButton::Icon::gear, swell::tr ("Library and settings", "Bibliothèque et réglages", "Biblioteca y ajustes") };
+    swellkeys::ui::MenuButton saveButton { swell::tr ("SAVE", "SAUVER", "GUARDAR") };
     Knob volume, attack, decay, sustain, release, velocity, transpose, fine, bend;
     juce::TextButton linButton { "LIN" }, expButton { "EXP" };
     juce::ComboBox polyphonyBox;

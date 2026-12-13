@@ -1,5 +1,6 @@
 #include "Controls.h"
 #include "../Theme/SwellKeysLook.h"
+#include "SwellLang.h"
 
 namespace swellkeys::ui
 {
@@ -19,7 +20,7 @@ VerticalSlider::VerticalSlider (juce::AudioProcessorValueTreeState& state, const
     attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (state, id, slider);
     auto* p = state.getParameter (id);
     slider.setDoubleClickReturnValue (true, (double) state.getParameterRange (id).convertFrom0to1 (p->getDefaultValue()));
-    slider.setTooltip (p->getName (64) + " - drag up or down, double-click to reset");
+    slider.setTooltip (p->getName (64) + swell::tr (" - drag up or down, double-click to reset", " - glisse vers le haut ou le bas, double-clic pour réinitialiser", " - arrastra arriba o abajo, doble clic para restablecer"));
     slider.onValueChange = [this] { repaint(); };
 }
 

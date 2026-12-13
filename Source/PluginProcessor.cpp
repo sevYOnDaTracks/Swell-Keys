@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "SwellLang.h"
 
 using namespace swellkeys;
 
@@ -143,7 +144,8 @@ juce::String SwellKeysProcessor::getLoadError() const
     juce::String err, id;
     { const juce::ScopedLock sl (uiLock); err = loadError; id = selectedId; }
     if (err.isNotEmpty() && id.isNotEmpty() && library->hasScanned() && library->model()->find (id) == nullptr)
-        return "Instrument not found: " + id + juce::String (juce::CharPointer_UTF8 (" \xe2\x80\x94 ")) + "Relocate or import the library that contains it.";
+        return swell::tr ("Instrument not found: ", "Instrument introuvable : ", "Instrumento no encontrado: ") + id + juce::String (juce::CharPointer_UTF8 (" \xe2\x80\x94 "))
+               + swell::tr ("Relocate or import the library that contains it.", "Déplace ou importe la bibliothèque qui le contient.", "Reubica o importa la biblioteca que lo contiene.");
     return err;
 }
 Instrument::Ptr SwellKeysProcessor::getLoadedInstrument() const  { const juce::ScopedLock sl (uiLock); return loadedForDisplay; }
@@ -268,7 +270,7 @@ bool SwellKeysProcessor::loadPreset (const juce::String& key, bool addToRecents)
     if (library->hasScanned() && library->model()->find (d.instrumentId) == nullptr)
     {
         const juce::ScopedLock sl (uiLock);
-        loadError = "Instrument not found: " + d.instrumentId;   // shown at once (getLoadError adds the advice)
+        loadError = swell::tr ("Instrument not found: ", "Instrument introuvable : ", "Instrumento no encontrado: ") + d.instrumentId;   // shown at once (getLoadError adds the advice)
     }
     if (addToRecents && presets->find (key) != nullptr)
         presets->pushRecent (key);
@@ -304,8 +306,8 @@ juce::String SwellKeysProcessor::saveUserPreset (const juce::String& name, const
     refreshCurrentPreset();   // the key must still be the current preset's file before it is overwritten
     auto fail = [this] (const juce::String& e) { const juce::ScopedLock sl (uiLock); presetError = e; return juce::String(); };
     const auto instrumentId = getSelectedInstrumentId();
-    if (instrumentId.isEmpty()) return fail ("No instrument selected.");
-    if (name.trim().isEmpty()) return fail ("A preset name cannot be empty.");
+    if (instrumentId.isEmpty()) return fail (swell::tr ("No instrument selected.", "Aucun instrument sélectionné.", "Ningún instrumento seleccionado."));
+    if (name.trim().isEmpty()) return fail (swell::tr ("A preset name cannot be empty.", "Le nom d'un preset ne peut pas être vide.", "El nombre de un preset no puede estar vacío."));
 
     const auto current = getCurrentPresetKey();
     PresetData existing;
@@ -351,7 +353,7 @@ juce::String SwellKeysProcessor::saveUserPreset (const juce::String& name, const
 
     const auto key = overwrite ? presets->overwrite (current, d) : presets->saveNew (d);
     if (key.isEmpty())
-        return fail (presets->lastError().isNotEmpty() ? presets->lastError() : juce::String ("The preset could not be saved."));
+        return fail (presets->lastError().isNotEmpty() ? presets->lastError() : swell::tr ("The preset could not be saved.", "Le preset n'a pas pu être enregistré.", "No se pudo guardar el preset."));
     const auto* saved = presets->find (key);
     {
         const juce::ScopedLock sl (uiLock);

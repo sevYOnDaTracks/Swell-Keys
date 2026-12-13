@@ -1,4 +1,5 @@
 #include "LibraryService.h"
+#include "SwellLang.h"
 
 namespace swellkeys
 {
@@ -63,7 +64,7 @@ bool LibraryService::removeLibrary (const juce::String& label)
 {
     if (! paths::removeExtraLibraryRoot (label))
     {
-        lastErrorText = "Unknown library: " + label;
+        lastErrorText = swell::tr ("Unknown library: ", "Bibliothèque inconnue : ", "Biblioteca desconocida: ") + label;
         return false;
     }
     lastErrorText = {};
@@ -400,7 +401,7 @@ void LibraryService::serveClients()
         if (inst == nullptr)
         {
             const auto* entry = modelNow->find (id);
-            if (entry == nullptr) error = "Instrument not found in the library: " + id;
+            if (entry == nullptr) error = swell::tr ("Instrument not found in the library: ", "Instrument introuvable dans la bibliothèque : ", "Instrumento no encontrado en la biblioteca: ") + id;
             else
             {
                 LoadOptions opt;

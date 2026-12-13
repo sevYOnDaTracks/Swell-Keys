@@ -1,5 +1,6 @@
 #include "Dialogs.h"
 #include "../Theme/SwellKeysLook.h"
+#include "SwellLang.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 
 namespace swellkeys::ui::dialogs
@@ -87,7 +88,7 @@ void askForText (juce::Component& host, const juce::String& title, const juce::S
         }
     }
     w->addButton (okText, 1, juce::KeyPress (juce::KeyPress::returnKey));
-    w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    w->addButton (swell::tr ("Cancel", "Annuler", "Cancelar"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
     const int n = (int) fields.size();
     launch (host, std::move (w), [onOk, n] (juce::AlertWindow& a, int result)
     {
@@ -107,7 +108,7 @@ void confirm (juce::Component& host, const juce::String& title, const juce::Stri
 {
     auto w = makeDialog (host, title, message);
     w->addButton (okText, 1, juce::KeyPress (juce::KeyPress::returnKey));
-    w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    w->addButton (swell::tr ("Cancel", "Annuler", "Cancelar"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
     launch (host, std::move (w), [onOk] (juce::AlertWindow&, int result) { if (result == 1 && onOk) onOk(); });
 }
 
